@@ -201,6 +201,18 @@ describe('DB & migration remediation (review #13)', () => {
       expect(activePinned.filter((p) => p.targetType === 'post').length).toBe(29);
       expect(activePinned.filter((p) => p.targetType === 'vote').length).toBe(1);
 
+      // The flat feed must cross the pin boundary without dropping higher-scoring regular posts.
+      const flat = await listRecommendations(recDb.db, viewer, { includePinned: false, limit: 29 });
+      expect(flat.items).toHaveLength(29);
+      expect(flat.items.every(item => item.isPinned)).toBe(true);
+      expect(flat.nextCursor).toBeTruthy();
+      const rest = await listRecommendations(recDb.db, viewer, {
+        includePinned: false, limit: 29, cursor: flat.nextCursor,
+      });
+      expect(rest.items).toHaveLength(6);
+      expect(rest.items.every(item => !item.isPinned)).toBe(true);
+      expect(new Set([...flat.items, ...rest.items].map(item => item.id)).size).toBe(35);
+
       const page1 = await listRecommendations(recDb.db, viewer, { limit: 3 });
       expect(page1.pinned.filter((p) => p.targetType === 'post').length).toBe(29);
       expect(page1.items.length).toBe(3);

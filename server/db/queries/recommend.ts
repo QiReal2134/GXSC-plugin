@@ -72,27 +72,27 @@ interface ParsedCursor {
   id: string | null;
 }
 
-function parseRecommendCursor(rawCursor: string | null | undefined, isBlockFiltered: boolean): ParsedCursor {
+function parseRecommendCursor(rawCursor: string | null | undefined, pinFirst: boolean): ParsedCursor {
   const empty: ParsedCursor = { pinned: null, nowMs: null, score: null, id: null };
   if (!rawCursor || typeof rawCursor !== 'string' || !rawCursor.includes(':')) {
     return empty;
   }
 
   const parts = rawCursor.split(':');
-  if (isBlockFiltered && parts.length >= 4 && (parts[0] === '0' || parts[0] === '1') && /^\d{12,}$/.test(parts[1])) {
+  if (pinFirst && parts.length >= 4 && (parts[0] === '0' || parts[0] === '1') && /^\d{12,}$/.test(parts[1])) {
     const ts = Number(parts[1]);
     const sc = Number(parts[2]);
     const cid = parts.slice(3).join(':');
     if (Number.isFinite(ts) && Number.isFinite(sc) && cid) {
       return { pinned: parts[0] === '1', nowMs: ts, score: sc, id: cid };
     }
-  } else if (isBlockFiltered && parts.length >= 3 && (parts[0] === '0' || parts[0] === '1')) {
+  } else if (pinFirst && parts.length >= 3 && (parts[0] === '0' || parts[0] === '1')) {
     const sc = Number(parts[1]);
     const cid = parts.slice(2).join(':');
     if (Number.isFinite(sc) && cid) {
       return { pinned: parts[0] === '1', nowMs: null, score: sc, id: cid };
     }
-  } else if (!isBlockFiltered && parts.length >= 3 && /^\d{12,}$/.test(parts[0])) {
+  } else if (parts.length >= 3 && /^\d{12,}$/.test(parts[0])) {
     const ts = Number(parts[0]);
     const sc = Number(parts[1]);
     const cid = parts.slice(2).join(':');
@@ -132,7 +132,9 @@ export async function listRecommendations(
   const isBlockFiltered = Boolean(blockFilter && blockFilter !== 'all');
   const revealAnonymousAuthor = Boolean(user && isSiteOwner(user.role));
 
-  const cursor = parseRecommendCursor(opts.cursor, isBlockFiltered);
+  // Flat feeds keep pins in the same paginated list instead of a separate section.
+  const pinFirst = isBlockFiltered || !includePinned;
+  const cursor = parseRecommendCursor(opts.cursor, pinFirst);
   const currentMs = Date.now();
   /* 按 30 秒时间槽对齐推荐分基准时间，确保无变更时 ETag 稳定命中 304 Not Modified */
   const bucketedNowMs = Math.floor(currentMs / 30_000) * 30_000;
@@ -147,7 +149,7 @@ export async function listRecommendations(
   let pinned: PinnedFeedItem[] = [];
   const excludePostIds: string[] = [];
 
-  if (!isBlockFiltered && includePinned) {
+  if (!pinFirst) {
     if (cursor.score === null) {
       pinned = await listActivePinned(db, user, myBlockSet, {
         excerptLimit: 600,
@@ -323,7 +325,7 @@ export async function listRecommendations(
   if (cursor.score !== null && cursor.id !== null) {
     const cScoreNumeric = sql`CAST(${cursor.score.toFixed(6)} AS NUMERIC)`;
     const cId = cursor.id;
-    if (isBlockFiltered && cursor.pinned !== null) {
+    if (pinFirst && cursor.pinned !== null) {
       const cPin = cursor.pinned ? 1 : 0;
       cursorConditions.push(
         sql`((CASE WHEN ${scored.isPinned} THEN 1 ELSE 0 END) < ${cPin} OR ((CASE WHEN ${scored.isPinned} THEN 1 ELSE 0 END) = ${cPin} AND (${scored.score} < ${cScoreNumeric} OR (${scored.score} = ${cScoreNumeric} AND ${scored.id} > ${cId}))))`,
@@ -338,7 +340,7 @@ export async function listRecommendations(
   const outerBase = db.select().from(scored);
   const rows = await (cursorConditions.length > 0 ? outerBase.where(and(...cursorConditions)) : outerBase)
     .orderBy(
-      ...(isBlockFiltered
+      ...(pinFirst
         ? [desc(scored.isPinned), desc(scored.score), asc(scored.id)]
         : [desc(scored.score), asc(scored.id)]),
     )
@@ -355,7 +357,7 @@ export async function listRecommendations(
   const last = pageItems[pageItems.length - 1];
   let nextCursor: string | null = null;
   if (hasMore && last) {
-    nextCursor = isBlockFiltered
+    nextCursor = pinFirst
       ? `${last.isPinned ? 1 : 0}:${nowMs}:${last.score ?? 0}:${last.id}`
       : `${nowMs}:${last.score ?? 0}:${last.id}`;
   }
