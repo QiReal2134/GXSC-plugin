@@ -1,0 +1,10 @@
+{
+  "id": "GXSC-plugin",
+  "version": "1.0.0",
+  "cardienApi": 1,
+  "entries": {
+    "server": "server/index.ts",
+    "shared": "shared/index.ts",
+    "web": "web/index.ts"
+  }
+}

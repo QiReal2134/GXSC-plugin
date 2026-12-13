@@ -1,0 +1,542 @@
+/* ==========================================================================
+   Level Devil Online 2P Matchmaker & Realtime SSE Relay
+   - Quick matchmaking queue (FIFO) + private room code invite
+   - WebRTC signaling over SSE + HTTP state relay fallback
+   - Server-authoritative round progression, win verification & disconnect grace
+   ========================================================================== */
+
+import {
+  GAME_VERSUS_RACE_COUNT,
+  GAME_VERSUS_WIN_SCORE,
+  type GameMatchSignal,
+  type GameMatchState,
+  type GamePeerSession,
+} from '../../../shared/schemas/game';
+import { randomId } from '../../../server/services/password';
+
+export interface MatchPlayerInfo {
+  userId: string;
+  name: string;
+  avatarUrl: string | null;
+  rating: number;
+}
+
+export interface ActiveMatch {
+  id: string;
+  p1: MatchPlayerInfo;
+  p2: MatchPlayerInfo;
+  scores: { p1: number; p2: number };
+  round: number;
+  levelIdx: number;
+  deck: number[];
+  status: 'active' | 'settling' | 'finished';
+  createdAt: number;
+  updatedAt: number;
+  peerSession?: { id: string; next: 'offer' | 'answer' | 'done' };
+}
+
+export interface MatchFinishSummary {
+  matchId: string;
+  p1Score: number;
+  p2Score: number;
+  winnerSlot: 0 | 1;
+  winnerUserId: string;
+  finishReason: 'score' | 'forfeit' | 'disconnect';
+  ratingDelta: { p1: number; p2: number };
+  newRating: { p1: number; p2: number };
+}
+
+export type OnMatchFinishFn = (
+  match: ActiveMatch,
+  winnerSlot: 0 | 1,
+  finishReason: 'score' | 'forfeit' | 'disconnect'
+) => Promise<{
+  ratingDelta: { p1: number; p2: number };
+  newRating: { p1: number; p2: number };
+}>;
+
+interface StreamClient {
+  p2p: boolean;
+  send: (event: string, data: unknown) => void;
+}
+
+interface QueueEntry {
+  player: MatchPlayerInfo;
+  joinedAt: number;
+}
+
+interface WaitingRoom {
+  code: string;
+  host: MatchPlayerInfo;
+  createdAt: number;
+}
+
+const ROOM_CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+const ROOM_TTL_MS = 10 * 60_000;
+const MATCH_IDLE_TTL_MS = 15 * 60_000;
+const DISCONNECT_GRACE_MS = 12_000;
+
+function buildShuffledDeck(): number[] {
+  const deck = Array.from({ length: GAME_VERSUS_RACE_COUNT }, (_, i) => i);
+  for (let i = deck.length - 1; i > 0; i -= 1) {
+    const j = Math.floor(Math.random() * (i + 1));
+    const tmp = deck[i]!;
+    deck[i] = deck[j]!;
+    deck[j] = tmp;
+  }
+  return deck;
+}
+
+function drawNextLevel(deck: number[]): number {
+  if (deck.length === 0) {
+    deck.push(...buildShuffledDeck());
+  }
+  return deck.pop() ?? 0;
+}
+
+function generateRoomCode(existing: Map<string, WaitingRoom>): string {
+  for (let attempt = 0; attempt < 20; attempt += 1) {
+    let code = '';
+    for (let i = 0; i < 6; i += 1) {
+      code += ROOM_CODE_ALPHABET[Math.floor(Math.random() * ROOM_CODE_ALPHABET.length)];
+    }
+    if (!existing.has(code)) return code;
+  }
+  return randomId('RM').slice(-6).toUpperCase();
+}
+
+export function computeEloUpdate(
+  ratingA: number,
+  ratingB: number,
+  winnerSlot: 0 | 1
+): { ratingDelta: { p1: number; p2: number }; newRating: { p1: number; p2: number } } {
+  const k = 32;
+  const expectedA = 1 / (1 + Math.pow(10, (ratingB - ratingA) / 400));
+  const actualA = winnerSlot === 0 ? 1 : 0;
+  const deltaA = Math.round(k * (actualA - expectedA));
+  const deltaB = -deltaA;
+  const nextA = Math.max(100, ratingA + deltaA);
+  const nextB = Math.max(100, ratingB + deltaB);
+  return {
+    ratingDelta: { p1: nextA - ratingA, p2: nextB - ratingB },
+    newRating: { p1: nextA, p2: nextB },
+  };
+}
+
+export class GameMatchmaker {
+  constructor(private readonly stunUrls: string[] = []) {}
+
+  private readonly streams = new Map<string, Set<StreamClient>>();
+  private readonly queue = new Map<string, QueueEntry>();
+  private readonly rooms = new Map<string, WaitingRoom>();
+  private readonly userToRoom = new Map<string, string>();
+  private readonly matches = new Map<string, ActiveMatch>();
+  private readonly userToMatch = new Map<string, string>();
+  private readonly disconnectTimers = new Map<string, ReturnType<typeof setTimeout>>();
+
+  private cleanupStale(nowMs = Date.now()): void {
+    for (const [code, room] of this.rooms.entries()) {
+      if (nowMs - room.createdAt > ROOM_TTL_MS) {
+        this.rooms.delete(code);
+        if (this.userToRoom.get(room.host.userId) === code) {
+          this.userToRoom.delete(room.host.userId);
+        }
+      }
+    }
+    for (const [matchId, match] of this.matches.entries()) {
+      // Direct games have no periodic state POSTs while both streams are live.
+      if (match.status === 'settling' || match.peerSession?.next === 'done') continue;
+      if (nowMs - match.updatedAt > MATCH_IDLE_TTL_MS) {
+        this.matches.delete(matchId);
+        if (this.userToMatch.get(match.p1.userId) === matchId) this.userToMatch.delete(match.p1.userId);
+        if (this.userToMatch.get(match.p2.userId) === matchId) this.userToMatch.delete(match.p2.userId);
+      }
+    }
+  }
+
+  getLobbyCounts(): { queuedCount: number; activeMatches: number; waitingRooms: number } {
+    this.cleanupStale();
+    return {
+      queuedCount: this.queue.size,
+      activeMatches: this.matches.size,
+      waitingRooms: this.rooms.size,
+    };
+  }
+
+  serializeMatchForUser(match: ActiveMatch, userId: string) {
+    const mySlot: 0 | 1 = match.p1.userId === userId ? 0 : 1;
+    return {
+      matchId: match.id,
+      mySlot,
+      p1: match.p1,
+      p2: match.p2,
+      scores: { ...match.scores },
+      round: match.round,
+      levelIdx: match.levelIdx,
+      winScore: GAME_VERSUS_WIN_SCORE,
+    };
+  }
+
+  private pushToUser(userId: string, event: string, data: unknown): void {
+    const clients = this.streams.get(userId);
+    if (!clients || clients.size === 0) return;
+    for (const client of clients) {
+      try {
+        client.send(event, data);
+      } catch {
+        /* ignore broken stream */
+      }
+    }
+  }
+
+  registerStream(
+    userId: string,
+    send: (event: string, data: unknown) => void,
+    onMatchFinish: OnMatchFinishFn,
+    p2p = false
+  ): () => void {
+    const client: StreamClient = { p2p, send };
+    let set = this.streams.get(userId);
+    if (!set) {
+      set = new Set();
+      this.streams.set(userId, set);
+    }
+    set.add(client);
+
+    const existingTimer = this.disconnectTimers.get(userId);
+    if (existingTimer) {
+      clearTimeout(existingTimer);
+      this.disconnectTimers.delete(userId);
+    }
+
+    // Push immediate snapshot so reconnects resume cleanly
+    const matchId = this.userToMatch.get(userId);
+    const match = matchId ? this.matches.get(matchId) : undefined;
+    if (match && match.status === 'active') {
+      client.send('match_found', this.serializeMatchForUser(match, userId));
+      this.refreshPeerSession(match);
+    } else if (this.queue.has(userId)) {
+      client.send('queue_status', { state: 'queued', queuedCount: this.queue.size });
+    } else if (this.userToRoom.has(userId)) {
+      client.send('room_waiting', { code: this.userToRoom.get(userId) });
+    } else {
+      client.send('connected', { ok: true });
+    }
+
+    return () => {
+      const currentSet = this.streams.get(userId);
+      if (currentSet?.delete(client)) {
+        if (currentSet.size === 0) {
+          this.streams.delete(userId);
+          this.scheduleDisconnectGrace(userId, onMatchFinish);
+        }
+        const activeId = this.userToMatch.get(userId);
+        const active = activeId && this.matches.get(activeId);
+        if (active) this.refreshPeerSession(active);
+      }
+    };
+  }
+
+  // Start only after both match snapshots have been delivered. A reconnect gets
+  // a fresh ID; multiple tabs must not race to answer the same offer.
+  private refreshPeerSession(match: ActiveMatch): void {
+    const players = [match.p1.userId, match.p2.userId];
+    const ready = players.every((id) => {
+      const clients = this.streams.get(id);
+      return clients?.size === 1 && clients.values().next().value?.p2p;
+    });
+    if (!ready && !match.peerSession) return;
+    match.updatedAt = Date.now();
+    if (!ready) {
+      delete match.peerSession;
+      for (const id of players) this.pushToUser(id, 'peer_stop', { matchId: match.id });
+      return;
+    }
+    const sessionId = randomId('rtc');
+    match.peerSession = { id: sessionId, next: 'offer' };
+    const session: GamePeerSession = { matchId: match.id, sessionId, stunUrls: this.stunUrls };
+    for (const id of players) this.pushToUser(id, 'peer_connect', session);
+  }
+
+  relaySignal(userId: string, signal: GameMatchSignal): boolean {
+    const match = this.matches.get(signal.matchId);
+    const session = match?.peerSession;
+    if (!match || match.status !== 'active' || !session || session.id !== signal.sessionId) return false;
+    if (session.next !== signal.type) return false;
+    const offer = signal.type === 'offer';
+    if (userId !== (offer ? match.p1 : match.p2).userId) return false;
+    session.next = offer ? 'answer' : 'done';
+    this.pushToUser((offer ? match.p2 : match.p1).userId, 'peer_signal', signal);
+    return true;
+  }
+
+  private scheduleDisconnectGrace(userId: string, onMatchFinish: OnMatchFinishFn): void {
+    if (this.disconnectTimers.has(userId)) return;
+    const timer = setTimeout(() => {
+      this.disconnectTimers.delete(userId);
+      if (this.streams.has(userId)) return;
+
+      // Remove from queue if disconnected
+      this.queue.delete(userId);
+      const roomCode = this.userToRoom.get(userId);
+      if (roomCode) {
+        this.userToRoom.delete(userId);
+        this.rooms.delete(roomCode);
+      }
+
+      // Forfeit active match if still disconnected
+      const matchId = this.userToMatch.get(userId);
+      if (matchId) {
+        void this.finishByLeave(userId, matchId, 'disconnect', onMatchFinish).catch(error => {
+          console.error('[game] 对局结算失败', matchId, error);
+        });
+      }
+    }, DISCONNECT_GRACE_MS);
+    timer.unref?.();
+    this.disconnectTimers.set(userId, timer);
+  }
+
+  private removeUserFromWaiting(userId: string): void {
+    this.queue.delete(userId);
+    const existingCode = this.userToRoom.get(userId);
+    if (existingCode) {
+      this.userToRoom.delete(userId);
+      this.rooms.delete(existingCode);
+    }
+  }
+
+  private createActiveMatch(p1: MatchPlayerInfo, p2: MatchPlayerInfo): ActiveMatch {
+    const deck = buildShuffledDeck();
+    const levelIdx = drawNextLevel(deck);
+    const now = Date.now();
+    const match: ActiveMatch = {
+      id: randomId('ldm'),
+      p1,
+      p2,
+      scores: { p1: 0, p2: 0 },
+      round: 1,
+      levelIdx,
+      deck,
+      status: 'active',
+      createdAt: now,
+      updatedAt: now,
+    };
+    this.matches.set(match.id, match);
+    this.userToMatch.set(p1.userId, match.id);
+    this.userToMatch.set(p2.userId, match.id);
+
+    this.pushToUser(p1.userId, 'match_found', this.serializeMatchForUser(match, p1.userId));
+    this.pushToUser(p2.userId, 'match_found', this.serializeMatchForUser(match, p2.userId));
+    this.refreshPeerSession(match);
+    return match;
+  }
+
+  enqueue(player: MatchPlayerInfo): {
+    status: 'matched' | 'queued';
+    match?: ReturnType<GameMatchmaker['serializeMatchForUser']>;
+    queuedCount: number;
+  } {
+    this.cleanupStale();
+    const existingMatchId = this.userToMatch.get(player.userId);
+    if (existingMatchId) {
+      const existingMatch = this.matches.get(existingMatchId);
+      if (existingMatch) {
+        return {
+          status: 'matched',
+          match: this.serializeMatchForUser(existingMatch, player.userId),
+          queuedCount: this.queue.size,
+        };
+      }
+    }
+
+    this.removeUserFromWaiting(player.userId);
+
+    // Find first waiting opponent
+    let opponentEntry: QueueEntry | null = null;
+    for (const [uid, entry] of this.queue.entries()) {
+      if (uid !== player.userId) {
+        opponentEntry = entry;
+        this.queue.delete(uid);
+        break;
+      }
+    }
+
+    if (opponentEntry) {
+      const match = this.createActiveMatch(opponentEntry.player, player);
+      return {
+        status: 'matched',
+        match: this.serializeMatchForUser(match, player.userId),
+        queuedCount: this.queue.size,
+      };
+    }
+
+    this.queue.set(player.userId, { player, joinedAt: Date.now() });
+    return { status: 'queued', queuedCount: this.queue.size };
+  }
+
+  cancelWaiting(userId: string): void {
+    this.removeUserFromWaiting(userId);
+  }
+
+  createRoom(player: MatchPlayerInfo): { code: string } | { error: string } {
+    this.cleanupStale();
+    const existingMatchId = this.userToMatch.get(player.userId);
+    if (existingMatchId && this.matches.has(existingMatchId)) {
+      return { error: '你当前已在一场对局中' };
+    }
+    this.removeUserFromWaiting(player.userId);
+    const code = generateRoomCode(this.rooms);
+    this.rooms.set(code, { code, host: player, createdAt: Date.now() });
+    this.userToRoom.set(player.userId, code);
+    return { code };
+  }
+
+  joinRoom(
+    player: MatchPlayerInfo,
+    rawCode: string
+  ): { match: ReturnType<GameMatchmaker['serializeMatchForUser']> } | { error: string } {
+    this.cleanupStale();
+    const code = rawCode.trim().toUpperCase();
+    const room = this.rooms.get(code);
+    if (!room) {
+      return { error: '房间不存在或已过期' };
+    }
+    if (room.host.userId === player.userId) {
+      return { error: '不能加入自己创建的房间' };
+    }
+    const existingMatchId = this.userToMatch.get(player.userId);
+    if (existingMatchId && this.matches.has(existingMatchId)) {
+      return { error: '你当前已在一场对局中' };
+    }
+
+    this.rooms.delete(code);
+    this.userToRoom.delete(room.host.userId);
+    this.removeUserFromWaiting(player.userId);
+
+    const match = this.createActiveMatch(room.host, player);
+    return { match: this.serializeMatchForUser(match, player.userId) };
+  }
+
+  relayState(userId: string, payload: GameMatchState): boolean {
+    const match = this.matches.get(payload.matchId);
+    if (!match || match.status !== 'active' || match.round !== payload.round) return false;
+    let slot: 0 | 1;
+    let opponentId: string;
+    if (match.p1.userId === userId) {
+      slot = 0;
+      opponentId = match.p2.userId;
+    } else if (match.p2.userId === userId) {
+      slot = 1;
+      opponentId = match.p1.userId;
+    } else {
+      return false;
+    }
+    match.updatedAt = Date.now();
+    this.pushToUser(opponentId, 'peer_state', {
+      ...payload,
+      slot,
+    });
+    return true;
+  }
+
+  async claimRoundWin(
+    userId: string,
+    matchId: string,
+    round: number,
+    onMatchFinish: OnMatchFinishFn
+  ): Promise<{ accepted: boolean; finished?: boolean }> {
+    const match = this.matches.get(matchId);
+    if (!match || match.status !== 'active') return { accepted: false };
+    if (match.round !== round) return { accepted: false };
+
+    let winnerSlot: 0 | 1;
+    if (match.p1.userId === userId) winnerSlot = 0;
+    else if (match.p2.userId === userId) winnerSlot = 1;
+    else return { accepted: false };
+
+    if (winnerSlot === 0) match.scores.p1 += 1;
+    else match.scores.p2 += 1;
+    match.updatedAt = Date.now();
+
+    if (match.scores.p1 >= GAME_VERSUS_WIN_SCORE || match.scores.p2 >= GAME_VERSUS_WIN_SCORE) {
+      try {
+        await this.settle(match, winnerSlot, 'score', onMatchFinish);
+      } catch (error) {
+        // Retrying this round must not count the winning point twice.
+        if (winnerSlot === 0) match.scores.p1 -= 1;
+        else match.scores.p2 -= 1;
+        throw error;
+      }
+      return { accepted: true, finished: true };
+    }
+
+    match.round += 1;
+    match.levelIdx = drawNextLevel(match.deck);
+    const nextRoundPayload = {
+      matchId: match.id,
+      round: match.round,
+      levelIdx: match.levelIdx,
+      scores: { ...match.scores },
+      lastWinnerSlot: winnerSlot,
+    };
+    this.pushToUser(match.p1.userId, 'round_start', nextRoundPayload);
+    this.pushToUser(match.p2.userId, 'round_start', nextRoundPayload);
+    return { accepted: true, finished: false };
+  }
+
+  async finishByLeave(
+    userId: string,
+    matchId: string | undefined,
+    reason: 'forfeit' | 'disconnect',
+    onMatchFinish: OnMatchFinishFn
+  ): Promise<boolean> {
+    const resolvedId = matchId || this.userToMatch.get(userId);
+    if (!resolvedId) return false;
+    const match = this.matches.get(resolvedId);
+    if (!match || match.status !== 'active') return false;
+
+    let winnerSlot: 0 | 1;
+    if (match.p1.userId === userId) winnerSlot = 1;
+    else if (match.p2.userId === userId) winnerSlot = 0;
+    else return false;
+
+    await this.settle(match, winnerSlot, reason, onMatchFinish);
+    return true;
+  }
+
+  private async settle(
+    match: ActiveMatch,
+    winnerSlot: 0 | 1,
+    reason: MatchFinishSummary['finishReason'],
+    onMatchFinish: OnMatchFinishFn
+  ): Promise<void> {
+    // Reserve both players until commit; a failed write can then be retried.
+    match.status = 'settling';
+    let ratingRes: Awaited<ReturnType<OnMatchFinishFn>>;
+    try {
+      ratingRes = await onMatchFinish(match, winnerSlot, reason);
+    } catch (error) {
+      match.status = 'active';
+      match.updatedAt = Date.now();
+      throw error;
+    }
+    match.status = 'finished';
+    this.matches.delete(match.id);
+    for (const player of [match.p1, match.p2]) {
+      if (this.userToMatch.get(player.userId) === match.id) this.userToMatch.delete(player.userId);
+    }
+
+    const summary: MatchFinishSummary = {
+      matchId: match.id,
+      p1Score: match.scores.p1,
+      p2Score: match.scores.p2,
+      winnerSlot,
+      winnerUserId: winnerSlot === 0 ? match.p1.userId : match.p2.userId,
+      finishReason: reason,
+      ratingDelta: ratingRes.ratingDelta,
+      newRating: ratingRes.newRating,
+    };
+    this.pushToUser(match.p1.userId, 'match_end', summary);
+    this.pushToUser(match.p2.userId, 'match_end', summary);
+  }
+}
