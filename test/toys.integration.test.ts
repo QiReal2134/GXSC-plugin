@@ -94,6 +94,7 @@ async function createHarness() {
     kv,
     req,
     initSite,
+    setTime: (ms: number) => { clockMs = ms; },
     advanceMs: (ms: number) => {
       clockMs += ms;
     },
@@ -110,6 +111,63 @@ describe('Toys Section Integration Suite (Quick Transfer / Quiz / Truth Challeng
   afterEach(async () => {
     await h.dbHandle.close();
   });
+
+  it('圣诞树：账号隔离、撤回、重复提交、北京时间解锁和往年归档', async () => {
+    h.setTime(Date.UTC(2026, 11, 23, 12));
+    const owner = await h.initSite();
+    await h.dbHandle.db.insert(users).values({
+      id: 'friend', username: 'friend', name: '小鹿', passwordHash: await hashPassword('Password123!'),
+    });
+    const friend = extractSessionCookie(await h.req('/api/auth/login', {
+      body: { account: 'friend', password: 'Password123!' },
+    }));
+    const base = '/api/toys/christmas';
+    const create = async () => (await (await h.req(base, { cookie: owner, body: {} })).json()).data.code;
+    const code = await create();
+    expect(code).toMatch(/^[a-f0-9]{24}$/);
+    expect(await create()).toBe(code);
+    const read = async (cookie?: string) => (await (await h.req(base + '?code=' + code, { cookie })).json()).data;
+    const send = (cookie?: string, icon = 2) => h.req(base + '/wish', { cookie, body: { code, icon, body: '冬日秘密' } });
+    const remove = (cookie: string, id: string) => h.req(base + '/wish?id=' + id, { cookie, method: 'DELETE', body: {} });
+    for (const response of [
+      await h.req(base + '?code=' + code),
+      await h.req(base + '/mine'),
+      await h.req(base, { body: {} }),
+      await h.req(base + '/decor', { body: { code } }),
+      await send(),
+      await h.req(base + '/wish?id=unknown', { method: 'DELETE', body: {} }),
+    ]) expect(response.status).toBe(401);
+    expect((await read(owner)).wishes).toEqual([]);
+    const decor = { color: 'mint', topper: 'star', snow: true, lights: false };
+    const decorate = (cookie: string) => h.req(base + '/decor', { cookie, body: { code, ...decor } });
+    expect((await decorate(friend)).status).toBe(403);
+    expect((await decorate(owner)).status).toBe(200);
+    expect((await read(friend)).decor).toEqual(decor);
+    expect((await h.req(base + '/wish', { cookie: friend, body: { code, icon: 0, body: '你好', avatar: 'bad' } })).status).toBe(400);
+    expect((await send(owner)).status).toBe(403);
+    expect((await send(friend, 99)).status).toBe(400);
+    expect((await send(friend)).status).toBe(201);
+    expect((await send(friend)).status).toBe(409);
+    const tree = await read(owner);
+    expect(tree.wishes[0]).toMatchObject({ name: '小鹿', body: null, mine: false });
+    expect((await read(friend)).wishes[0].mine).toBe(true);
+    expect((await remove(friend, tree.wishes[0].id)).status).toBe(200);
+    expect((await send(friend)).status).toBe(201);
+    h.advanceMs(tree.unlock - tree.now - 1);
+    expect((await read(owner)).wishes[0].body).toBeNull();
+    h.advanceMs(1);
+    const opened = (await read(owner)).wishes[0];
+    expect(opened.body).toBe('冬日秘密');
+    expect((await read(friend)).wishes[0].body).toBeNull();
+    expect((await h.req(base + '?code=' + code)).status).toBe(401);
+    expect((await remove(friend, opened.id)).status).toBe(403);
+    h.advanceMs(10 * 86400000);
+    expect((await read(owner)).archived).toBe(true);
+    expect(await create()).not.toBe(code);
+    expect((await remove(owner, opened.id)).status).toBe(200);
+    expect((await send(friend)).status).toBe(409);
+  });
+
 
   it('1. 机房极速快传：免登录 6 位取件码支持文字、课件文件上传下载与过期清理', async () => {
     await h.initSite();

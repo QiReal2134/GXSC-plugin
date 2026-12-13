@@ -29,6 +29,12 @@ export const extensionRoutes: RouteRecordRaw[] = [
     meta: { layout: 'app', plugin: 'toys', title: '默契考验' },
   },
   {
+    path: '/toys/christmas/:code?',
+    name: 'toys-christmas',
+    component: () => import('./christmas/TreeView.vue'),
+    meta: { layout: 'app', plugin: 'toys', title: '圣诞树留言箱' },
+  },
+  {
     path: '/toys/ama/:code?',
     name: 'toys-ama',
     component: () => import('./views/toys/TruthChallengeView.vue'),

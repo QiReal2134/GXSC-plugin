@@ -73,6 +73,9 @@ onMounted(() => {
 <template>
   <div class="mx-auto max-w-[var(--ds-workspace-width)]">
     <h1 class="sr-only">小工具</h1>
+    <RouterLink to="/toys/christmas" class="ds-card ds-mobile-flat mb-3 flex items-center justify-between px-4 py-4 md:px-6">
+      <strong>🎄 圣诞树留言箱</strong><span class="toy-link">我的圣诞树 <IconSvg name="chevron-right" :size="14" /></span>
+    </RouterLink>
     <section class="ds-card ds-mobile-flat flex flex-wrap items-center justify-between gap-x-4 gap-y-1 px-4 pb-4 pt-2 md:px-6 md:py-4">
       <div class="flex items-center justify-between gap-4 w-full sm:w-auto">
         <h2 class="flex items-center gap-2 text-[1.0625rem] font-semibold">

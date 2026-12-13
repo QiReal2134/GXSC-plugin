@@ -2,9 +2,9 @@
    Toys Routes · 玩具板块（机房极速快传 / 默契考验 / 真心话挑战）
    ========================================================================== */
 
-import { randomInt } from 'node:crypto';
+import { randomBytes, randomInt } from 'node:crypto';
 import { Hono } from 'hono';
-import { and, desc, eq, gt, isNotNull, isNull, lt, sql } from 'drizzle-orm';
+import { and, desc, eq, gt, isNotNull, isNull, lt, or, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { ERROR_CODES } from '../../../shared/constants';
 import { isEffectivelyBanned } from '../../../shared/ban';
@@ -21,6 +21,8 @@ import {
   TOY_TRANSFER_MAX_TEXT_LEN,
 } from '../../../shared/schemas/toys';
 import {
+  toyTrees,
+  toyWishes,
   toyChallengeQuestions,
   toyChallenges,
   toyQuizAttempts,
@@ -42,6 +44,26 @@ import {
   type AppHonoEnv,
 } from '../../../server/routes/context';
 import { isNotEffectivelyBannedSql } from '../../../server/routes/ban-filter';
+
+import { avatarSchema } from './tree-profile';
+
+const decorSchema = z.object({
+  code: z.string().regex(/^[a-f0-9]{24}$/),
+  color: z.enum(['pink', 'mint', 'ice', 'violet']),
+  topper: z.enum(['bow', 'star', 'angel', 'bell']),
+  snow: z.boolean(),
+  lights: z.boolean(),
+}).strict();
+
+const wishSchema = z.object({
+  code: z.string().regex(/^[a-f0-9]{24}$/),
+  icon: z.number().int().min(0).max(8),
+  body: z.string().trim().min(1).max(160),
+  nickname: z.string().trim().max(16).optional(),
+  avatar: avatarSchema.optional(),
+}).strict();
+const season = (ms: number) => new Date(ms + 8 * 3600_000).getUTCFullYear();
+const opensAt = (year: number) => Date.UTC(year, 11, 24, 12);
 
 const SHORT_CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 const TOY_TRANSFER_GLOBAL_STORAGE_CAP_BYTES = 200 * 1024 * 1024; // 200 MB
@@ -133,6 +155,13 @@ export function createToysRoutes(deps: AppDeps) {
 
   const getNowMs = () => (deps.now ? deps.now() : Date.now());
 
+  async function findTree(code: string, now: number) {
+    const [tree] = await db.select({ ownerId: users.id, name: users.name, avatar: users.avatarUrl, decor: toyTrees.decor, year: toyTrees.year })
+      .from(toyTrees).innerJoin(users, eq(users.id, toyTrees.ownerId))
+      .where(and(eq(toyTrees.code, code), isNotEffectivelyBannedSql(new Date(now))));
+    return tree;
+  }
+
   async function purgeExpiredTransfers(nowDate: Date): Promise<void> {
     try {
       await db.delete(toyTransfers).where(lt(toyTransfers.expiresAt, nowDate));
@@ -159,6 +188,106 @@ export function createToysRoutes(deps: AppDeps) {
 
   return (
     new Hono<AppHonoEnv>()
+      .use('/christmas/*', async (c, next) => {
+        c.header('Cache-Control', 'private, no-store');
+        await next();
+      })
+      .post('/christmas/decor', async c => {
+        const user = c.get('user');
+        if (!user) return fail(c, ERROR_CODES.UNAUTHORIZED, '请先登录', 401);
+        const parsed = await parseJsonBody(c, decorSchema);
+        if (!parsed.ok) return parsed.response;
+        const { code, ...decor } = parsed.data;
+        const [updated] = await db.update(toyTrees).set({ decor }).where(and(
+          eq(toyTrees.code, code), eq(toyTrees.ownerId, user.id), eq(toyTrees.year, season(getNowMs())),
+        )).returning({ code: toyTrees.code });
+        if (!updated) return fail(c, ERROR_CODES.FORBIDDEN, '只能装扮自己今年的树', 403);
+        return ok(c, { decor });
+      })
+      .get('/christmas/mine', async c => {
+        const user = c.get('user');
+        if (!user) return fail(c, ERROR_CODES.UNAUTHORIZED, '请先登录', 401);
+        const trees = await db.select({ code: toyTrees.code, year: toyTrees.year })
+          .from(toyTrees).where(eq(toyTrees.ownerId, user.id)).orderBy(desc(toyTrees.year));
+        return ok(c, { trees, year: season(getNowMs()) });
+      })
+      .post('/christmas', async c => {
+        const user = c.get('user');
+        if (!user) return fail(c, ERROR_CODES.UNAUTHORIZED, '请先登录', 401);
+        if (!hasPerm(user.permissions, PERM.CREATE_POST)) return fail(c, ERROR_CODES.FORBIDDEN, '暂无创建权限', 403);
+        const year = season(getNowMs());
+        await db.insert(toyTrees).values({ code: randomBytes(12).toString('hex'), ownerId: user.id, year })
+          .onConflictDoNothing({ target: [toyTrees.ownerId, toyTrees.year] });
+        const [tree] = await db.select({ code: toyTrees.code }).from(toyTrees)
+          .where(and(eq(toyTrees.ownerId, user.id), eq(toyTrees.year, year)));
+        return ok(c, tree);
+      })
+      .get('/christmas', async c => {
+        c.header('Cache-Control', 'private, no-store');
+        const code = c.req.query('code') ?? '';
+        const now = getNowMs();
+        const user = c.get('user');
+        if (!user) return fail(c, ERROR_CODES.UNAUTHORIZED, '请先登录', 401);
+        const viewer = user.id;
+        const tree = await findTree(code, now);
+        if (!tree) return fail(c, ERROR_CODES.NOT_FOUND, '圣诞树不存在', 404);
+        const owner = tree.ownerId === viewer;
+        const unlock = opensAt(tree.year);
+        const wishes = await db.select({
+          id: toyWishes.id, icon: toyWishes.icon,
+          name: sql<string>`coalesce(${toyWishes.nickname}, ${users.name}, '访客')`,
+          avatar: sql<string | null>`coalesce(${toyWishes.avatar}, ${users.avatarUrl})`,
+          mine: sql<boolean>`coalesce(${toyWishes.senderId} = ${viewer}, false)`,
+          body: owner && now >= unlock ? toyWishes.body : sql<null>`null`,
+        }).from(toyWishes).leftJoin(users, eq(users.id, toyWishes.senderId))
+          .where(and(eq(toyWishes.code, code), or(isNull(toyWishes.senderId), isNotEffectivelyBannedSql(new Date(now)))))
+          .orderBy(toyWishes.createdAt, toyWishes.id);
+        return ok(c, { code, name: tree.name, avatar: tree.avatar, year: tree.year, owner,
+          decor: tree.decor, unlock, now, archived: tree.year !== season(now), wishes });
+      })
+      .post('/christmas/wish', async c => {
+        const user = c.get('user');
+        if (!user) return fail(c, ERROR_CODES.UNAUTHORIZED, '请先登录', 401);
+        if (!hasPerm(user.permissions, PERM.CREATE_COMMENT)) return fail(c, ERROR_CODES.FORBIDDEN, '暂无留言权限', 403);
+        const now = getNowMs();
+        const limit = await checkRouteRateLimit(kv, 'toy_wish', user.id, 10, 60_000, now);
+        if (!limit.allowed) return fail(c, ERROR_CODES.RATE_LIMITED, '发送过于频繁', 429);
+        const parsed = await parseJsonBody(c, wishSchema);
+        if (!parsed.ok) return parsed.response;
+        const { code, icon, body } = parsed.data;
+        const tree = await findTree(code, now);
+        if (!tree) return fail(c, ERROR_CODES.NOT_FOUND, '圣诞树不存在', 404);
+        if (tree.year !== season(now)) return fail(c, ERROR_CODES.CONFLICT, '圣诞树已归档', 409);
+        if (tree.ownerId === user.id) return fail(c, ERROR_CODES.FORBIDDEN, '不能给自己留言', 403);
+        const mod = await checkTextAllowed(deps, body);
+        if (!mod.allowed || !mod.sanitizedText.trim()) return fail(c, ERROR_CODES.INVALID_INPUT, mod.reason || '祝福不能为空', 400);
+        const name = parsed.data.nickname || null;
+        const checked = name ? await checkTextAllowed(deps, name) : null;
+        if (checked && (!checked.allowed || !checked.sanitizedText.trim() || checked.sanitizedText.length > 16)) {
+          return fail(c, ERROR_CODES.INVALID_INPUT, '请修改昵称', 400);
+        }
+        const [wish] = await db.insert(toyWishes).values({
+          id: randomId(), code, icon, senderId: user.id,
+          nickname: checked?.sanitizedText ?? null, avatar: parsed.data.avatar ?? null, body: mod.sanitizedText, createdAt: new Date(now),
+        }).onConflictDoNothing().returning({ id: toyWishes.id });
+        if (!wish) return fail(c, ERROR_CODES.CONFLICT, '你已挂过祝福', 409);
+        return ok(c, wish, 201);
+      })
+      .delete('/christmas/wish', async c => {
+        const user = c.get('user');
+        if (!user) return fail(c, ERROR_CODES.UNAUTHORIZED, '请先登录', 401);
+        const id = c.req.query('id') ?? '';
+        const [wish] = await db.select({ sender: toyWishes.senderId, owner: toyTrees.ownerId, year: toyTrees.year })
+          .from(toyWishes).innerJoin(toyTrees, eq(toyTrees.code, toyWishes.code)).where(eq(toyWishes.id, id));
+        if (!wish) return fail(c, ERROR_CODES.NOT_FOUND, '祝福不存在', 404);
+        const mine = user.id === wish.sender;
+        if (user.id !== wish.owner && !(mine && getNowMs() < opensAt(wish.year))) {
+          return fail(c, ERROR_CODES.FORBIDDEN, '无法移除这条祝福', 403);
+        }
+        await db.delete(toyWishes).where(eq(toyWishes.id, id));
+        return ok(c, { deleted: true });
+      })
+
       /* --------------------------------------------------------------------
          1. 机房极速快传 (免登录 6 位取件码)
          -------------------------------------------------------------------- */

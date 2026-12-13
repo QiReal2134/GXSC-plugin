@@ -22,7 +22,7 @@ async function mount(path: string, wide = true) {
   vi.stubGlobal('matchMedia', () => ({ matches: wide, addEventListener: vi.fn(), removeEventListener: vi.fn() }));
   const router = createRouter({
     history: createMemoryHistory(),
-    routes: ['feed', 'boards', 'articles', 'saved', 'messages', 'privacy', 'guidelines', 'game', 'toys', 'toys/quiz', 'toys/transfer', 'toys/ama']
+    routes: ['feed', 'boards', 'articles', 'saved', 'messages', 'privacy', 'guidelines', 'game', 'toys', 'toys/quiz', 'toys/transfer', 'toys/ama', 'toys/christmas']
       .map(name => ({ name, path: name === 'feed' ? '/' : '/' + name, component: { render: () => null } })),
   });
   await router.push(path);
@@ -67,7 +67,7 @@ it('avoids a second directory and keeps direct access to each toy on desktop', a
   await mount('/boards');
   expect(document.querySelector('nav[aria-label="板块"]')).toBeNull();
   expect(Array.from(document.querySelectorAll('aside a'), a => a.getAttribute('href')))
-    .toEqual(['/toys', '/game', '/toys/transfer', '/toys/quiz', '/toys/ama']);
+    .toEqual(['/toys', '/game', '/toys/transfer', '/toys/quiz', '/toys/ama', '/toys/christmas']);
 });
 
 it('retains check-in and the two mobile links without mounting the desktop tools', async () => {
