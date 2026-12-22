@@ -165,6 +165,7 @@ function optionPct(votes: number): number {
         background: 'var(--ds-color-surface)',
         borderColor: isOptionSelected(idx) ? 'var(--ds-color-brand)' : 'var(--ds-color-border)',
       }"
+      :aria-pressed="poll.multiple ? isOptionSelected(idx) : undefined"
       :disabled="votingIdx !== null || pollShowResults"
       @click="onVote(idx)"
     >

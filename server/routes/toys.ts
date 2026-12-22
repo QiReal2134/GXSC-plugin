@@ -4,7 +4,7 @@
 
 import { randomBytes, randomInt } from 'node:crypto';
 import { Hono } from 'hono';
-import { and, desc, eq, gt, isNotNull, isNull, lt, or, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, gt, inArray, isNotNull, isNull, lte, or, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { ERROR_CODES } from '../../../shared/constants';
 import { isEffectivelyBanned } from '../../../shared/ban';
@@ -30,7 +30,7 @@ import {
   toyTransfers,
   users,
 } from '../../../server/db/schema';
-import { isPgUniqueViolation } from '../../../server/db/client';
+import { isPgUniqueViolation, type DbClient } from '../../../server/db/client';
 import { checkRouteRateLimit } from '../../../server/middleware/rate-limit';
 import { sanitizeTextInput } from '../../../server/middleware/security';
 import { evaluateForbiddenWords } from '../../../server/services/moderation';
@@ -150,6 +150,16 @@ const amaAnswerBodySchema = answerChallengeQuestionSchema.extend({
   questionId: z.string().trim().min(1, '缺少问题 ID').max(64),
 });
 
+// The host scheduler invokes this even while the toys routes are disabled.
+export async function cleanupExpiredTransfers(db: DbClient, now = new Date()): Promise<void> {
+  const expired = lte(toyTransfers.expiresAt, now);
+  const batch = await db.select({ id: toyTransfers.id }).from(toyTransfers)
+    .where(expired).orderBy(asc(toyTransfers.expiresAt)).limit(101);
+  if (!batch.length) return;
+  await db.delete(toyTransfers).where(and(expired, inArray(toyTransfers.id, batch.slice(0, 100).map(r => r.id))));
+  if (batch.length > 100) console.warn('[toys] 快传过期记录仍有积压，下一批继续清理');
+}
+
 export function createToysRoutes(deps: AppDeps) {
   const { db, kv } = deps;
 
@@ -162,14 +172,6 @@ export function createToysRoutes(deps: AppDeps) {
     return tree;
   }
 
-  async function purgeExpiredTransfers(nowDate: Date): Promise<void> {
-    try {
-      await db.delete(toyTransfers).where(lt(toyTransfers.expiresAt, nowDate));
-    } catch {
-      /* ignore cleanup errors */
-    }
-  }
-
   async function allocateTransferCode(nowDate: Date): Promise<string> {
     for (let attempt = 0; attempt < 8; attempt += 1) {
       const code = generateNumericCode(6);
@@ -179,7 +181,7 @@ export function createToysRoutes(deps: AppDeps) {
         .where(and(eq(toyTransfers.code, code), gt(toyTransfers.expiresAt, nowDate)))
         .limit(1);
       if (existing.length === 0) {
-        await db.delete(toyTransfers).where(and(eq(toyTransfers.code, code), lt(toyTransfers.expiresAt, nowDate)));
+        await db.delete(toyTransfers).where(and(eq(toyTransfers.code, code), lte(toyTransfers.expiresAt, nowDate)));
         return code;
       }
     }
@@ -195,11 +197,17 @@ export function createToysRoutes(deps: AppDeps) {
       .post('/christmas/decor', async c => {
         const user = c.get('user');
         if (!user) return fail(c, ERROR_CODES.UNAUTHORIZED, '请先登录', 401);
+        const now = getNowMs();
+        const limit = await checkRouteRateLimit(kv, 'toy_christmas_decor', user.id, 30, 60_000, now);
+        if (!limit.allowed) {
+          c.header('Retry-After', String(limit.retryAfterSec));
+          return fail(c, ERROR_CODES.RATE_LIMITED, '操作过于频繁', 429);
+        }
         const parsed = await parseJsonBody(c, decorSchema);
         if (!parsed.ok) return parsed.response;
         const { code, ...decor } = parsed.data;
         const [updated] = await db.update(toyTrees).set({ decor }).where(and(
-          eq(toyTrees.code, code), eq(toyTrees.ownerId, user.id), eq(toyTrees.year, season(getNowMs())),
+          eq(toyTrees.code, code), eq(toyTrees.ownerId, user.id), eq(toyTrees.year, season(now)),
         )).returning({ code: toyTrees.code });
         if (!updated) return fail(c, ERROR_CODES.FORBIDDEN, '只能装扮自己今年的树', 403);
         return ok(c, { decor });
@@ -207,15 +215,27 @@ export function createToysRoutes(deps: AppDeps) {
       .get('/christmas/mine', async c => {
         const user = c.get('user');
         if (!user) return fail(c, ERROR_CODES.UNAUTHORIZED, '请先登录', 401);
+        const now = getNowMs();
+        const limit = await checkRouteRateLimit(kv, 'toy_christmas_read', user.id, 60, 60_000, now);
+        if (!limit.allowed) {
+          c.header('Retry-After', String(limit.retryAfterSec));
+          return fail(c, ERROR_CODES.RATE_LIMITED, '查询过于频繁', 429);
+        }
         const trees = await db.select({ code: toyTrees.code, year: toyTrees.year })
           .from(toyTrees).where(eq(toyTrees.ownerId, user.id)).orderBy(desc(toyTrees.year));
-        return ok(c, { trees, year: season(getNowMs()) });
+        return ok(c, { trees, year: season(now) });
       })
       .post('/christmas', async c => {
         const user = c.get('user');
         if (!user) return fail(c, ERROR_CODES.UNAUTHORIZED, '请先登录', 401);
         if (!hasPerm(user.permissions, PERM.CREATE_POST)) return fail(c, ERROR_CODES.FORBIDDEN, '暂无创建权限', 403);
-        const year = season(getNowMs());
+        const now = getNowMs();
+        const limit = await checkRouteRateLimit(kv, 'toy_christmas_create', user.id, 10, 60_000, now);
+        if (!limit.allowed) {
+          c.header('Retry-After', String(limit.retryAfterSec));
+          return fail(c, ERROR_CODES.RATE_LIMITED, '操作过于频繁', 429);
+        }
+        const year = season(now);
         await db.insert(toyTrees).values({ code: randomBytes(12).toString('hex'), ownerId: user.id, year })
           .onConflictDoNothing({ target: [toyTrees.ownerId, toyTrees.year] });
         const [tree] = await db.select({ code: toyTrees.code }).from(toyTrees)
@@ -224,10 +244,16 @@ export function createToysRoutes(deps: AppDeps) {
       })
       .get('/christmas', async c => {
         c.header('Cache-Control', 'private, no-store');
-        const code = c.req.query('code') ?? '';
+        const code = (c.req.query('code') ?? '').trim();
         const now = getNowMs();
         const user = c.get('user');
         if (!user) return fail(c, ERROR_CODES.UNAUTHORIZED, '请先登录', 401);
+        const limit = await checkRouteRateLimit(kv, 'toy_christmas_read', user.id, 60, 60_000, now);
+        if (!limit.allowed) {
+          c.header('Retry-After', String(limit.retryAfterSec));
+          return fail(c, ERROR_CODES.RATE_LIMITED, '查询过于频繁', 429);
+        }
+        if (!/^[a-f0-9]{24}$/.test(code)) return fail(c, ERROR_CODES.INVALID_INPUT, '圣诞树代码格式无效', 400);
         const viewer = user.id;
         const tree = await findTree(code, now);
         if (!tree) return fail(c, ERROR_CODES.NOT_FOUND, '圣诞树不存在', 404);
@@ -276,12 +302,18 @@ export function createToysRoutes(deps: AppDeps) {
       .delete('/christmas/wish', async c => {
         const user = c.get('user');
         if (!user) return fail(c, ERROR_CODES.UNAUTHORIZED, '请先登录', 401);
+        const now = getNowMs();
+        const limit = await checkRouteRateLimit(kv, 'toy_wish_delete', user.id, 30, 60_000, now);
+        if (!limit.allowed) {
+          c.header('Retry-After', String(limit.retryAfterSec));
+          return fail(c, ERROR_CODES.RATE_LIMITED, '操作过于频繁', 429);
+        }
         const id = c.req.query('id') ?? '';
         const [wish] = await db.select({ sender: toyWishes.senderId, owner: toyTrees.ownerId, year: toyTrees.year })
           .from(toyWishes).innerJoin(toyTrees, eq(toyTrees.code, toyWishes.code)).where(eq(toyWishes.id, id));
         if (!wish) return fail(c, ERROR_CODES.NOT_FOUND, '祝福不存在', 404);
         const mine = user.id === wish.sender;
-        if (user.id !== wish.owner && !(mine && getNowMs() < opensAt(wish.year))) {
+        if (user.id !== wish.owner && !(mine && now < opensAt(wish.year))) {
           return fail(c, ERROR_CODES.FORBIDDEN, '无法移除这条祝福', 403);
         }
         await db.delete(toyWishes).where(eq(toyWishes.id, id));
@@ -294,6 +326,10 @@ export function createToysRoutes(deps: AppDeps) {
       .post('/transfer', async (c) => {
         const nowMs = getNowMs();
         const clientIp = c.get('clientIp') || 'unknown';
+        const user = c.get('user');
+        if (user && !hasPerm(user.permissions, PERM.CREATE_POST)) {
+          return fail(c, ERROR_CODES.FORBIDDEN, '当前账号暂无使用快传权限', 403);
+        }
         const rl = await checkRouteRateLimit(kv, 'toy_transfer_create', clientIp, 20, 60_000, nowMs);
         if (!rl.allowed) {
           c.header('Retry-After', String(rl.retryAfterSec));
@@ -309,10 +345,8 @@ export function createToysRoutes(deps: AppDeps) {
         }
 
         const nowDate = new Date(nowMs);
-        await purgeExpiredTransfers(nowDate);
 
         const expiresAt = new Date(nowMs + parsed.data.ttlMinutes * 60_000);
-        const user = c.get('user');
         let code = '';
         for (let attempt = 0; attempt < 5; attempt += 1) {
           code = await allocateTransferCode(nowDate);
@@ -346,6 +380,10 @@ export function createToysRoutes(deps: AppDeps) {
       .post('/transfer/file', async (c) => {
         const nowMs = getNowMs();
         const clientIp = c.get('clientIp') || 'unknown';
+        const user = c.get('user');
+        if (user && !hasPerm(user.permissions, PERM.CREATE_POST)) {
+          return fail(c, ERROR_CODES.FORBIDDEN, '当前账号暂无上传文件权限', 403);
+        }
         const rl = await checkRouteRateLimit(kv, 'toy_transfer_create', clientIp, 20, 60_000, nowMs);
         if (!rl.allowed) {
           c.header('Retry-After', String(rl.retryAfterSec));
@@ -388,11 +426,6 @@ export function createToysRoutes(deps: AppDeps) {
           finalText = mod.sanitizedText || null;
         }
 
-        const user = c.get('user');
-        if (user && !hasPerm(user.permissions, PERM.CREATE_POST)) {
-          return fail(c, ERROR_CODES.FORBIDDEN, '当前账号暂无上传文件权限', 403);
-        }
-
         let fileName: string | null = null;
         let fileMime: string | null = null;
         let fileSize: number | null = null;
@@ -412,33 +445,49 @@ export function createToysRoutes(deps: AppDeps) {
         }
 
         const nowDate = new Date(nowMs);
-        await purgeExpiredTransfers(nowDate);
 
-        const actorQuotaKey = user
-          ? `toy_transfer_user_bytes:${user.id}`
-          : `toy_transfer_ip_bytes:${clientIp}`;
-        const actorLockKey = user
-          ? `toy-transfer-user:${user.id}`
-          : `toy-transfer-ip:${clientIp}`;
-
+        // Always enforce IP quota so toggling login state cannot double the 50 MB cap.
+        const ipQuotaKey = `toy_transfer_ip_bytes:${clientIp}`;
+        const userQuotaKey = user ? `toy_transfer_user_bytes:${user.id}` : null;
         const expiresAt = new Date(nowMs + ttlMinutes * 60_000);
         let code = '';
         try {
           for (let attempt = 0; attempt < 5; attempt += 1) {
             code = await allocateTransferCode(nowDate);
+            const reservedKeys: string[] = [];
             try {
               await db.transaction(async (tx) => {
                 if (fileSize !== null && fileSize > 0) {
                   await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${'toy-transfer-global'}))`);
-                  await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${actorLockKey}))`);
+                  await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${`toy-transfer-ip:${clientIp}`}))`);
+                  if (user) {
+                    await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${`toy-transfer-user:${user.id}`}))`);
+                  }
 
-                  const currentActorBytes = await readKvCounterValue(kv, actorQuotaKey, nowMs);
-                  if (currentActorBytes + fileSize > TOY_TRANSFER_ACTOR_STORAGE_CAP_BYTES) {
-                    throw new ToyTransferQuotaError(
-                      user
-                        ? '当前账号临时文件上传容量已达上限，请稍后再试'
-                        : '当前网络临时文件上传容量已达上限，请稍后再试'
-                    );
+                  const currentIpBytes = await readKvCounterValue(kv, ipQuotaKey, nowMs);
+                  if (currentIpBytes + fileSize > TOY_TRANSFER_ACTOR_STORAGE_CAP_BYTES) {
+                    throw new ToyTransferQuotaError('当前网络临时文件上传容量已达上限，请稍后再试');
+                  }
+                  if (user && userQuotaKey) {
+                    const currentUserBytes = await readKvCounterValue(kv, userQuotaKey, nowMs);
+                    if (currentUserBytes + fileSize > TOY_TRANSFER_ACTOR_STORAGE_CAP_BYTES) {
+                      throw new ToyTransferQuotaError('当前账号临时文件上传容量已达上限，请稍后再试');
+                    }
+                    const dbUserRows = await tx
+                      .select({
+                        totalBytes: sql<string>`COALESCE(SUM(${toyTransfers.fileSize}), 0)::text`,
+                      })
+                      .from(toyTransfers)
+                      .where(
+                        and(
+                          eq(toyTransfers.creatorId, user.id),
+                          gt(toyTransfers.expiresAt, nowDate),
+                          isNotNull(toyTransfers.fileSize)
+                        )
+                      );
+                    if (Number(dbUserRows[0]?.totalBytes ?? 0) + fileSize > TOY_TRANSFER_ACTOR_STORAGE_CAP_BYTES) {
+                      throw new ToyTransferQuotaError('当前账号临时文件上传容量已达上限，请稍后再试');
+                    }
                   }
 
                   const globalUsageRows = await tx
@@ -470,9 +519,22 @@ export function createToysRoutes(deps: AppDeps) {
                   expiresAt,
                   createdAt: nowDate,
                 });
+
+                if (fileSize !== null && fileSize > 0) {
+                  for (const key of userQuotaKey ? [ipQuotaKey, userQuotaKey] : [ipQuotaKey]) {
+                    await kv.incrWithTtl(key, 86_400, fileSize);
+                    reservedKeys.push(key);
+                  }
+                }
               });
               break;
             } catch (err) {
+              // A failed second reservation or SQL commit must not spend the first quota.
+              for (const key of reservedKeys) {
+                await kv.incrWithTtl(key, 86_400, -fileSize!).catch(error => {
+                  console.error('[toys] 快传配额回退失败', error);
+                });
+              }
               if (err instanceof ToyTransferQuotaError) throw err;
               if (!isPgUniqueViolation(err) || attempt === 4) throw err;
             }
@@ -482,10 +544,6 @@ export function createToysRoutes(deps: AppDeps) {
             return fail(c, ERROR_CODES.RATE_LIMITED, err.message, 429);
           }
           throw err;
-        }
-
-        if (fileSize !== null && fileSize > 0) {
-          await kv.incrWithTtl(actorQuotaKey, 86_400, fileSize).catch(() => {});
         }
 
         return ok(
@@ -577,7 +635,7 @@ export function createToysRoutes(deps: AppDeps) {
         }
 
         const encodedName = encodeURIComponent(row.fileName);
-        return new Response(new Uint8Array(row.fileData), {
+        return new Response(row.fileData as unknown as BodyInit, {
           status: 200,
           headers: {
             'Content-Type': 'application/octet-stream',
@@ -594,7 +652,14 @@ export function createToysRoutes(deps: AppDeps) {
          -------------------------------------------------------------------- */
       .get('/quizzes', async (c) => {
         const user = c.get('user');
-        const nowDate = new Date(getNowMs());
+        const nowMs = getNowMs();
+        const clientIp = c.get('clientIp') || 'unknown';
+        const rl = await checkRouteRateLimit(kv, 'toy_quiz_list', user?.id ?? clientIp, 60, 60_000, nowMs);
+        if (!rl.allowed) {
+          c.header('Retry-After', String(rl.retryAfterSec));
+          return fail(c, ERROR_CODES.RATE_LIMITED, '查询过于频繁，请稍后再试', 429);
+        }
+        const nowDate = new Date(nowMs);
         const rawLimit = Number(c.req.query('limit') || 20);
         const limit = Number.isFinite(rawLimit) ? Math.min(Math.max(Math.trunc(rawLimit), 1), 50) : 20;
 
@@ -625,6 +690,7 @@ export function createToysRoutes(deps: AppDeps) {
             score: toyQuizAttempts.score,
             correctCount: toyQuizAttempts.correctCount,
             createdAt: toyQuizAttempts.createdAt,
+            quizAuthorId: toyQuizzes.authorId,
             quizTitle: toyQuizzes.title,
             authorName: users.name,
           })
@@ -640,10 +706,18 @@ export function createToysRoutes(deps: AppDeps) {
             ...q,
             createdAt: q.createdAt.toISOString(),
           })),
-          leaderboard: topAttempts.map((a) => ({
-            ...a,
-            createdAt: a.createdAt.toISOString(),
-          })),
+          leaderboard: topAttempts.map((a) => {
+            const isQuizOwner = Boolean(user && a.quizAuthorId === user.id);
+            return {
+              id: a.id,
+              takerName: a.takerName,
+              score: a.score,
+              correctCount: a.correctCount,
+              quizTitle: isQuizOwner ? a.quizTitle : '默契考验',
+              authorName: isQuizOwner ? a.authorName : '匿名',
+              createdAt: a.createdAt.toISOString(),
+            };
+          }),
         });
       })
 
@@ -695,18 +769,26 @@ export function createToysRoutes(deps: AppDeps) {
         }
 
         const id = randomId();
-        const code = generateShortCode(8);
+        let code = '';
         const nowDate = new Date(nowMs);
 
-        await db.insert(toyQuizzes).values({
-          id,
-          code,
-          authorId: user.id,
-          title: finalTitle,
-          questionsJson: sanitizedQuestions,
-          attemptCount: 0,
-          createdAt: nowDate,
-        });
+        for (let attempt = 0; attempt < 5; attempt += 1) {
+          code = generateShortCode(8);
+          try {
+            await db.insert(toyQuizzes).values({
+              id,
+              code,
+              authorId: user.id,
+              title: finalTitle,
+              questionsJson: sanitizedQuestions,
+              attemptCount: 0,
+              createdAt: nowDate,
+            });
+            break;
+          } catch (err) {
+            if (!isPgUniqueViolation(err) || attempt === 4) throw err;
+          }
+        }
 
         return ok(
           c,
@@ -721,11 +803,19 @@ export function createToysRoutes(deps: AppDeps) {
       })
 
       .get('/quiz', async (c) => {
-        const code = (c.req.query('code') || '').trim().toUpperCase();
-        if (!code) {
-          return fail(c, ERROR_CODES.INVALID_INPUT, '缺少考验码', 400);
+        const nowMs = getNowMs();
+        const clientIp = c.get('clientIp') || 'unknown';
+        const user = c.get('user');
+        const rl = await checkRouteRateLimit(kv, 'toy_quiz_read', user?.id ?? clientIp, 60, 60_000, nowMs);
+        if (!rl.allowed) {
+          c.header('Retry-After', String(rl.retryAfterSec));
+          return fail(c, ERROR_CODES.RATE_LIMITED, '查询过于频繁，请稍后再试', 429);
         }
-        const nowDate = new Date(getNowMs());
+        const code = (c.req.query('code') || '').trim().toUpperCase();
+        if (!/^[A-Z0-9]{4,24}$/.test(code)) {
+          return fail(c, ERROR_CODES.INVALID_INPUT, '考验码格式无效', 400);
+        }
+        const nowDate = new Date(nowMs);
 
         const rows = await db
           .select({
@@ -762,7 +852,6 @@ export function createToysRoutes(deps: AppDeps) {
           .orderBy(desc(toyQuizAttempts.score), toyQuizAttempts.createdAt)
           .limit(50);
 
-        const user = c.get('user');
         const isOwner = Boolean(user && user.id === quiz.authorId);
 
         return ok(c, {
@@ -906,8 +995,32 @@ export function createToysRoutes(deps: AppDeps) {
 
         const score = correctCount * 10;
         const nowDate = new Date(nowMs);
+        const attemptActorKey = user ? `user:${user.id}` : `ip:${clientIp}`;
+        const existingAttemptRows = user
+          ? await db
+              .select({ id: toyQuizAttempts.id })
+              .from(toyQuizAttempts)
+              .where(and(eq(toyQuizAttempts.quizId, quiz.id), eq(toyQuizAttempts.userId, user.id)))
+              .limit(1)
+          : [];
+        const attemptLock = `toy-quiz-attempt:${quiz.id}:${attemptActorKey}`;
+        const alreadySubmitted = existingAttemptRows.length > 0;
 
         await db.transaction(async (tx) => {
+          await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${attemptLock}))`);
+          const seenKey = `toy_quiz_attempted:${quiz.id}:${attemptActorKey}`;
+          const seenGuest = !user && (await kv.get(seenKey)) !== null;
+          // Only record the first attempt per user/IP on the leaderboard to prevent score farming.
+          if (alreadySubmitted || seenGuest) return;
+          if (user) {
+            const dup = await tx
+              .select({ id: toyQuizAttempts.id })
+              .from(toyQuizAttempts)
+              .where(and(eq(toyQuizAttempts.quizId, quiz.id), eq(toyQuizAttempts.userId, user.id)))
+              .limit(1);
+            if (dup.length > 0) return;
+          }
+
           await tx.insert(toyQuizAttempts).values({
             id: randomId(),
             quizId: quiz.id,
@@ -924,13 +1037,21 @@ export function createToysRoutes(deps: AppDeps) {
             .set({ attemptCount: sql`${toyQuizzes.attemptCount} + 1` })
             .where(eq(toyQuizzes.id, quiz.id));
         });
+        if (!user) {
+          await kv.put(`toy_quiz_attempted:${quiz.id}:${attemptActorKey}`, '1', { expirationTtl: 86_400 }).catch(() => {});
+        }
 
         return ok(c, {
           score,
           correctCount,
           total: quiz.questionsJson.length,
           takerName: finalTakerName,
-          results,
+          results: results.map(({ prompt, options, chosenIndex, isCorrect }) => ({
+            prompt,
+            options,
+            chosenIndex,
+            isCorrect,
+          })),
         });
       })
 
@@ -938,7 +1059,15 @@ export function createToysRoutes(deps: AppDeps) {
          3. 发起真心话挑战 (专属挑战专页 + 匿名发问 + 敢问你就敢答)
          -------------------------------------------------------------------- */
       .get('/amas', async (c) => {
-        const nowDate = new Date(getNowMs());
+        const nowMs = getNowMs();
+        const clientIp = c.get('clientIp') || 'unknown';
+        const user = c.get('user');
+        const rl = await checkRouteRateLimit(kv, 'toy_ama_list', user?.id ?? clientIp, 60, 60_000, nowMs);
+        if (!rl.allowed) {
+          c.header('Retry-After', String(rl.retryAfterSec));
+          return fail(c, ERROR_CODES.RATE_LIMITED, '查询过于频繁，请稍后再试', 429);
+        }
+        const nowDate = new Date(nowMs);
         const rawLimit = Number(c.req.query('limit') || 24);
         const limit = Number.isFinite(rawLimit) ? Math.min(Math.max(Math.trunc(rawLimit), 1), 50) : 24;
 
@@ -1000,19 +1129,27 @@ export function createToysRoutes(deps: AppDeps) {
         const finalDescription = descMod.sanitizedText;
 
         const id = randomId();
-        const code = generateShortCode(8);
+        let code = '';
         const nowDate = new Date(nowMs);
 
-        await db.insert(toyChallenges).values({
-          id,
-          code,
-          authorId: user.id,
-          theme: finalTheme,
-          description: finalDescription,
-          questionCount: 0,
-          answeredCount: 0,
-          createdAt: nowDate,
-        });
+        for (let attempt = 0; attempt < 5; attempt += 1) {
+          code = generateShortCode(8);
+          try {
+            await db.insert(toyChallenges).values({
+              id,
+              code,
+              authorId: user.id,
+              theme: finalTheme,
+              description: finalDescription,
+              questionCount: 0,
+              answeredCount: 0,
+              createdAt: nowDate,
+            });
+            break;
+          } catch (err) {
+            if (!isPgUniqueViolation(err) || attempt === 4) throw err;
+          }
+        }
 
         return ok(
           c,
@@ -1028,11 +1165,19 @@ export function createToysRoutes(deps: AppDeps) {
       })
 
       .get('/ama', async (c) => {
-        const code = (c.req.query('code') || '').trim().toUpperCase();
-        if (!code) {
-          return fail(c, ERROR_CODES.INVALID_INPUT, '缺少挑战码', 400);
+        const nowMs = getNowMs();
+        const clientIp = c.get('clientIp') || 'unknown';
+        const user = c.get('user');
+        const rl = await checkRouteRateLimit(kv, 'toy_ama_read', user?.id ?? clientIp, 60, 60_000, nowMs);
+        if (!rl.allowed) {
+          c.header('Retry-After', String(rl.retryAfterSec));
+          return fail(c, ERROR_CODES.RATE_LIMITED, '查询过于频繁，请稍后再试', 429);
         }
-        const nowDate = new Date(getNowMs());
+        const code = (c.req.query('code') || '').trim().toUpperCase();
+        if (!/^[A-Z0-9]{4,24}$/.test(code)) {
+          return fail(c, ERROR_CODES.INVALID_INPUT, '挑战码格式无效', 400);
+        }
+        const nowDate = new Date(nowMs);
 
         const rows = await db
           .select({
@@ -1057,7 +1202,6 @@ export function createToysRoutes(deps: AppDeps) {
           return fail(c, ERROR_CODES.NOT_FOUND, '真心话挑战专页不存在', 404);
         }
 
-        const user = c.get('user');
         const isOwner = Boolean(user && user.id === challenge.authorId);
 
         const answeredRows = await db

@@ -103,11 +103,11 @@ const submitResult = ref<{
   correctCount: number;
   total: number;
   takerName: string;
-  results: Array<{
+    results: Array<{
     prompt: string;
     options: string[];
     chosenIndex: number;
-    correctIndex: number;
+    correctIndex?: number;
     isCorrect: boolean;
   }>;
 } | null>(null);
@@ -537,7 +537,7 @@ onMounted(() => {
                 </div>
                 <div class="text-[0.8125rem] mt-1 text-[var(--ds-color-text-2)]">
                   你的选择：{{ item.options[item.chosenIndex] || '-' }}
-                  <span v-if="!item.isCorrect" class="block mt-1 text-[var(--ds-color-success)]">
+                  <span v-if="!item.isCorrect && item.correctIndex !== undefined" class="block mt-1 text-[var(--ds-color-success)]">
                     正确答案：{{ item.options[item.correctIndex] }}
                   </span>
                 </div>

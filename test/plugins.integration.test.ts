@@ -303,7 +303,7 @@ describe('Plugin registry, config normalization & server endpoint gating', () =>
     const badRegMode = await h.json('/api/admin/config', {
       method: 'PUT',
       cookie: adminCookie,
-      body: { registrationMode: 'email' },
+      body: { registrationMode: 'invalid_reg_mode' },
     });
     expect(badRegMode.status).toBe(400);
 

@@ -25,4 +25,5 @@ export function createExtensionRoutes(deps: AppDeps) {
 export { preflightInvite, consumeInvite } from './routes/invites';
 export { bumpUserExp, awardUserExp, setUserExpAndLevel } from './queries/exp';
 export { loadCustomTitlesForUser, loadCustomTitlesForUsers } from './queries/custom-titles';
+export { cleanupExpiredTransfers } from './routes/toys';
 export { preparePoll } from './queries/prepare-poll';

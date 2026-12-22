@@ -45,6 +45,20 @@ async function harness() {
 }
 
 describe('member plugin dependencies', () => {
+  it('keeps old active invites visible, computes reservations, and pages history without duplicates', async () => {
+    const h = await harness();
+    await h.db.insert(inviteCodes).values({ id: 'old', code: 'OLDACTIVE', creatorId: 'member',
+      maxUses: 5, createdAt: new Date(0) });
+    await h.db.insert(inviteCodes).values(Array.from({ length: 100 }, (_, n) => ({
+      id: 'expired' + n, code: 'REVOKED' + n, creatorId: 'member', isRevoked: true,
+    })));
+    const first = (await h.api('auth/invites', 'GET', undefined, 'member')).body.data;
+    expect(first).toMatchObject({ activeCount: 1, allocatable: 10, remaining: 15 });
+    expect(first.codes[0].id).toBe('old');
+    const second = (await h.api('auth/invites?historyBefore=' + first.historyCursor, 'GET', undefined, 'member')).body.data;
+    expect(second.historyCursor).toBeNull();
+    expect(new Set([...first.codes, ...second.codes].map(item => item.id)).size).toBe(101);
+  });
   it('freezes growth and titles without disabling verification, review or check-ins; resumes without backfill', async () => {
     const h = await harness();
     await h.db.insert(customTitles).values({ id: 'old', name: '常客' });

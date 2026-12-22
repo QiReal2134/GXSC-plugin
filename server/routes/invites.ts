@@ -1,6 +1,6 @@
 import { randomBytes } from 'node:crypto';
 import { Hono } from 'hono';
-import { and, desc, eq, gt, isNull, or, sql } from 'drizzle-orm';
+import { and, desc, eq, gt, isNull, not, or, sql } from 'drizzle-orm';
 import { ERROR_CODES, type SiteConfig } from '../../../shared/constants';
 import { getUserInviteQuota, MIN_LEVEL, type InviteQuotaInput } from '../../../shared/levels';
 import { isPluginEnabled } from '../../../shared/plugins';
@@ -12,6 +12,7 @@ import { checkRouteRateLimit } from '../../../server/middleware/rate-limit';
 import { sanitizeTextInput } from '../../../server/middleware/security';
 import { randomId } from '../../../server/services/password';
 import { fail, ok, parseJsonBody, type AppDeps, type AppHonoEnv } from '../../../server/routes/context';
+import { isEffectivelyBanned } from '../../../shared/ban';
 import { InviteConsumeError, type PreflightInvite, type ConsumeInvite } from '../../../server/extension-contract';
 
 const INVITE_ALPHABET = '23456789ABCDEFGHJKLMNPQRSTUVWXYZ';
@@ -50,12 +51,13 @@ export const preflightInvite: PreflightInvite = async (db, config, inviteCodeInp
       role: users.role,
       specialTitle: users.specialTitle,
       isBanned: users.isBanned,
+      bannedUntil: users.bannedUntil,
       inviteUsedCount: users.inviteUsedCount,
     })
     .from(users)
     .where(eq(users.id, preInvite.creatorId))
     .limit(1);
-  if (!preInviter || preInviter.isBanned) {
+  if (!preInviter || isEffectivelyBanned(preInviter.isBanned, preInviter.bannedUntil, nowMs)) {
     return new InviteConsumeError(ERROR_CODES.INVALID_INVITE_CODE, '该邀请码已失效');
   }
   const preQuota = inviteQuota(config, preInviter);
@@ -85,6 +87,8 @@ export const consumeInvite: ConsumeInvite = async (tx, currentConfig, inviteCode
     );
   }
 
+  // Serialize consumption with issuance before either reads the quota balance.
+  await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${`user-invites:${invite.creatorId}`}))`);
   const [inviter] = await tx
     .select({
       id: users.id,
@@ -92,12 +96,13 @@ export const consumeInvite: ConsumeInvite = async (tx, currentConfig, inviteCode
       role: users.role,
       specialTitle: users.specialTitle,
       isBanned: users.isBanned,
+      bannedUntil: users.bannedUntil,
     })
     .from(users)
     .where(eq(users.id, invite.creatorId))
     .limit(1);
 
-  if (!inviter || inviter.isBanned) {
+  if (!inviter || isEffectivelyBanned(inviter.isBanned, inviter.bannedUntil, nowMs)) {
     throw new InviteConsumeError(ERROR_CODES.INVALID_INVITE_CODE, '该邀请码已失效');
   }
 
@@ -110,6 +115,7 @@ export const consumeInvite: ConsumeInvite = async (tx, currentConfig, inviteCode
       and(
         eq(inviteCodes.id, invite.id),
         eq(inviteCodes.isRevoked, false),
+        or(isNull(inviteCodes.expiresAt), gt(inviteCodes.expiresAt, now)),
         sql`${inviteCodes.usedCount} < ${inviteCodes.maxUses}`,
       ),
     )
@@ -122,12 +128,16 @@ export const consumeInvite: ConsumeInvite = async (tx, currentConfig, inviteCode
     );
   }
 
+  const notEffectivelyBanned = or(
+    eq(users.isBanned, false),
+    and(eq(users.isBanned, true), sql`${users.bannedUntil} IS NOT NULL AND ${users.bannedUntil} <= ${now}`),
+  );
   const inviterCond =
     inviterQuota === null
-      ? and(eq(users.id, inviter.id), eq(users.isBanned, false))
+      ? and(eq(users.id, inviter.id), notEffectivelyBanned)
       : and(
           eq(users.id, inviter.id),
-          eq(users.isBanned, false),
+          notEffectivelyBanned,
           sql`${users.inviteUsedCount} < ${inviterQuota}`,
         );
 
@@ -158,44 +168,51 @@ export function createInviteRoutes(deps: AppDeps) {
       if (!hasPerm(user.permissions, PERM.ENTER_SITE)) {
         return fail(c, ERROR_CODES.FORBIDDEN, '当前账号无权查看邀请码', 403);
       }
-      const [row] = await db
-        .select({
-          level: users.level,
-          role: users.role,
-          specialTitle: users.specialTitle,
-          inviteUsedCount: users.inviteUsedCount,
-        })
-        .from(users)
-        .where(eq(users.id, user.id))
-        .limit(1);
-      if (!row) {
-        return fail(c, ERROR_CODES.UNAUTHORIZED, '用户不存在', 401);
-      }
+      const before = c.req.query('historyBefore');
+      const now = new Date(deps.now?.() ?? Date.now());
       const { config } = await getCachedSiteConfigRow(db, kv);
+      const { row, active, history } = await db.transaction(async tx => {
+        await tx.execute(sql`SELECT pg_advisory_xact_lock_shared(hashtext(${`user-invites:${user.id}`}))`);
+        const [row] = await tx.select({
+          level: users.level, role: users.role, specialTitle: users.specialTitle,
+          inviteUsedCount: users.inviteUsedCount,
+        }).from(users).where(eq(users.id, user.id)).limit(1);
+        const owner = eq(inviteCodes.creatorId, user.id);
+        const available = and(
+          eq(inviteCodes.isRevoked, false),
+          sql`${inviteCodes.usedCount} < ${inviteCodes.maxUses}`,
+          or(isNull(inviteCodes.expiresAt), gt(inviteCodes.expiresAt, now)),
+        )!;
+        const active = await tx.select().from(inviteCodes).where(and(owner, available))
+          .orderBy(desc(inviteCodes.createdAt), desc(inviteCodes.id));
+        const cursor = before
+          ? sql`(${inviteCodes.createdAt}, ${inviteCodes.id}) < (
+               SELECT created_at, id FROM ${inviteCodes} WHERE id = ${before} AND creator_id = ${user.id}
+             )`
+          : undefined;
+        const history = await tx.select().from(inviteCodes).where(and(owner, not(available), cursor))
+          .orderBy(desc(inviteCodes.createdAt), desc(inviteCodes.id)).limit(51);
+        return { row, active, history };
+      });
+      if (!row) return fail(c, ERROR_CODES.UNAUTHORIZED, '用户不存在', 401);
       const quota = inviteQuota(config, row);
       const remaining = quota === null ? null : Math.max(0, quota - row.inviteUsedCount);
-      const codes = await db
-        .select({
-          id: inviteCodes.id,
-          code: inviteCodes.code,
-          maxUses: inviteCodes.maxUses,
-          usedCount: inviteCodes.usedCount,
-          note: inviteCodes.note,
-          isRevoked: inviteCodes.isRevoked,
-          expiresAt: inviteCodes.expiresAt,
-          createdAt: inviteCodes.createdAt,
-        })
-        .from(inviteCodes)
-        .where(eq(inviteCodes.creatorId, user.id))
-        .orderBy(desc(inviteCodes.createdAt))
-        .limit(100);
-
+      const allocated = active.reduce((n, code) => n + code.maxUses - code.usedCount, 0);
+      const codes = [...active, ...history.slice(0, 50)];
       return ok(c, {
+        activeCount: active.length,
+        historyCursor: history.length > 50 ? history[49]!.id : null,
+        allocatable: remaining === null ? null : Math.max(0, remaining - allocated),
         quota,
         usedCount: row.inviteUsedCount,
         remaining,
         codes: codes.map((item) => ({
-          ...item,
+          id: item.id,
+          code: item.code,
+          maxUses: item.maxUses,
+          usedCount: item.usedCount,
+          note: item.note,
+          isRevoked: item.isRevoked,
           expiresAt: item.expiresAt ? item.expiresAt.toISOString() : null,
           createdAt: item.createdAt.toISOString(),
         })),

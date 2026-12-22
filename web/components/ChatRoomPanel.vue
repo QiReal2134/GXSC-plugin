@@ -92,7 +92,8 @@ function onStreamScroll() {
 const transportMode = ref<'realtime' | 'polling'>('polling');
 let pollTimer: number | null = null;
 let pollDelayMs = POLL_MIN_MS;
-let pollInFlight = false;
+let pollingSeq: number | null = null;
+const recalledIds = new Set<string>();
 let loadSeq = 0;
 let transportGen = 0;
 let latestCursor: MessageCursor | null = null;
@@ -129,21 +130,27 @@ function isNearBottom(): boolean {
 function mergeIncomingMessages(incoming: ChatMessageItem[]) {
   if (!incoming.length || browsingHistory.value) return;
   const shouldAutoScroll = isNearBottom();
-  const merged = mergeMessages(messages.value, incoming);
+  const merged = mergeMessages(messages.value, incoming.map(withRecall));
   if (merged.length > MAX_BUFFER_MESSAGES) hasMoreOlder.value = true;
   messages.value = merged.slice(-MAX_BUFFER_MESSAGES);
   if (shouldAutoScroll) scrollToBottom();
 }
 
+function withRecall(m: ChatMessageItem): ChatMessageItem {
+  if (recalledIds.has(m.id)) return { ...m, isDeleted: true, content: '消息已撤回', replyPreview: null };
+  if (m.replyPreview && recalledIds.has(m.replyPreview.id)) {
+    return { ...m, replyPreview: { id: m.replyPreview.id, authorName: '已撤回', content: '原消息已撤回' } };
+  }
+  return m;
+}
+
 function applyRecalledIds(ids: string[]) {
   if (!ids.length) return;
-  const set = new Set(ids);
-  for (let i = 0; i < messages.value.length; i += 1) {
-    const m = messages.value[i];
-    if (m && set.has(m.id) && !m.isDeleted) {
-      messages.value[i] = { ...m, isDeleted: true, content: '消息已撤回' };
-    }
-  }
+  for (const id of ids) recalledIds.add(id);
+  // Keep tombstones for delayed broadcasts and replies, without retaining the full room history.
+  while (recalledIds.size > MAX_BUFFER_MESSAGES * 2) recalledIds.delete(recalledIds.values().next().value!);
+  messages.value = messages.value.map(withRecall);
+  if (replyTarget.value && recalledIds.has(replyTarget.value.id)) replyTarget.value = null;
 }
 
 const loadError = ref('');
@@ -165,7 +172,7 @@ async function loadInitialMessages() {
     if (isUnmounted || seq !== loadSeq) return;
     const list = res.items || res.messages || [];
     const sliced = list.slice(-MAX_BUFFER_MESSAGES);
-    messages.value = sliced;
+    messages.value = sliced.map(withRecall);
     latestCursor = pageCursor(sliced);
     hasMoreOlder.value = Boolean(res.hasMore && list.length > 0);
     scrollToBottom();
@@ -201,7 +208,7 @@ async function loadOlderMessages() {
     const el = streamEl.value;
     const anchor = el?.querySelector<HTMLElement>('[data-chat-row]');
     const oldTop = anchor?.offsetTop ?? 0;
-    const merged = mergeMessages(list, messages.value);
+    const merged = mergeMessages(list.map(withRecall), messages.value);
     if (merged.length > MAX_BUFFER_MESSAGES) browsingHistory.value = true;
     messages.value = merged.slice(0, MAX_BUFFER_MESSAGES);
     hasMoreOlder.value = Boolean(res.hasMore && list.length);
@@ -234,7 +241,7 @@ async function loadNewerMessages() {
     const anchor = el?.querySelectorAll<HTMLElement>('[data-chat-row]');
     const tail = anchor?.[anchor.length - 1];
     const oldTop = tail?.offsetTop ?? 0;
-    const merged = mergeMessages(messages.value, list);
+    const merged = mergeMessages(messages.value, list.map(withRecall));
     if (merged.length > MAX_BUFFER_MESSAGES) hasMoreOlder.value = true;
     messages.value = merged.slice(-MAX_BUFFER_MESSAGES);
     applyRecalledIds(res.deletedIds ?? []);
@@ -250,7 +257,7 @@ async function loadNewerMessages() {
 }
 
 async function pollDelta() {
-  if (pollInFlight) return;
+  if (pollingSeq === loadSeq) return;
   if (!canPollChat()) {
     stopPolling();
     return;
@@ -267,7 +274,8 @@ async function pollDelta() {
   const latest = latestCursor;
   const oldest = messages.value[0];
   let hitUnauthorized = false;
-  pollInFlight = true;
+  pollingSeq = seq;
+  let catchUp = false;
   try {
     const res = await api.getChatMessages({
       room: PUBLIC_ROOM_ID,
@@ -279,6 +287,7 @@ async function pollDelta() {
     const list = res.items || res.messages || [];
     if (list.length > 0) {
       latestCursor = pageCursor(list);
+      catchUp = Boolean(latest && res.hasMore && latestCursor?.id !== latest.id);
       if (!latest && res.hasMore) hasMoreOlder.value = true;
       mergeIncomingMessages(list);
       pollDelayMs = POLL_MIN_MS;
@@ -289,7 +298,7 @@ async function pollDelta() {
       applyRecalledIds(res.deletedIds);
     }
   } catch (err) {
-    if (isUnmounted) return;
+    if (isUnmounted || seq !== loadSeq) return;
     if (err instanceof ApiError && err.status === 401) {
       hitUnauthorized = true;
       stopPolling();
@@ -297,9 +306,9 @@ async function pollDelta() {
     }
     pollDelayMs = POLL_MAX_MS;
   } finally {
-    pollInFlight = false;
-    if (!hitUnauthorized && !isUnmounted) {
-      schedulePoll();
+    if (pollingSeq === seq) pollingSeq = null;
+    if (!hitUnauthorized && !isUnmounted && seq === loadSeq) {
+      schedulePoll(catchUp);
     }
   }
 }
@@ -311,14 +320,13 @@ function stopPolling() {
   }
 }
 
-function schedulePoll() {
+function schedulePoll(catchUp = false) {
   stopPolling();
   if (!canPollChat()) return;
-  if (transportMode.value !== 'polling') return;
   if (typeof document !== 'undefined' && document.hidden) return;
   pollTimer = window.setTimeout(() => {
     void pollDelta();
-  }, pollDelayMs);
+  }, catchUp ? 250 : transportMode.value === 'realtime' ? 30_000 : pollDelayMs);
 }
 
 async function disconnectRealtime() {
@@ -420,6 +428,7 @@ async function startTransport() {
         if (status === 'SUBSCRIBED') {
           transportMode.value = 'realtime';
           stopPolling();
+          void pollDelta();
         } else if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT' || status === 'CLOSED') {
           transportMode.value = 'polling';
           schedulePoll();
@@ -496,45 +505,44 @@ function onVisibilityChange() {
   if (isUnmounted) return;
   if (document.hidden) {
     stopPolling();
-  } else if (transportMode.value === 'polling' && canPollChat()) {
+  } else if (canPollChat()) {
     pollDelayMs = POLL_MIN_MS;
     void pollDelta();
   }
 }
 
 watch(
-  () => [auth.isLoggedIn, chatEnabled.value] as const,
-  ([loggedIn, enabled]) => {
+  () => [auth.currentUid, chatEnabled.value] as const,
+  ([, enabled]) => {
     if (isUnmounted) return;
+    ++transportGen;
+    stopPolling();
+    void disconnectRealtime();
+    messages.value = [];
+    replyTarget.value = null;
+    latestCursor = null;
     if (!enabled) {
-      transportGen += 1;
-      loadSeq += 1;
-      stopPolling();
-      void disconnectRealtime();
+      ++loadSeq;
       return;
     }
-    if (loggedIn) {
-      void (async () => {
-        await loadInitialMessages();
-        if (isUnmounted || !chatEnabled.value) return;
-        await startTransport();
-      })();
-    } else if (!canPollChat()) {
-      stopPolling();
-    }
+    void initializeChat();
   }
 );
+
+async function initializeChat() {
+  const init = loadInitialMessages();
+  const seq = loadSeq;
+  await init;
+  if (isUnmounted || !chatEnabled.value || seq !== loadSeq) return;
+  await startTransport();
+}
 
 onMounted(() => {
   document.addEventListener('visibilitychange', onVisibilityChange);
   document.addEventListener('pointerdown', dismissOutside, true);
   document.addEventListener('focusin', dismissOutside);
   if (!chatEnabled.value) return;
-  void (async () => {
-    await loadInitialMessages();
-    if (isUnmounted || !chatEnabled.value) return;
-    await startTransport();
-  })();
+  void initializeChat();
 });
 
 onUnmounted(() => {

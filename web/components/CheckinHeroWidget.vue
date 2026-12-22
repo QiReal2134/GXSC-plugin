@@ -187,6 +187,7 @@ async function handleCheckin() {
 watch(
   () => [auth.isLoggedIn ? auth.currentUid : null, checkinEnabled.value] as const,
   ([, enabled]) => {
+    ++statusSeq;
     status.value = null;
     if (!enabled) {
       if (midnightTimer !== null) {

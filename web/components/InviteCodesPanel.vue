@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue';
-import { api, ApiError } from '@web/api/client';
+import { api, apiRequest, ApiError } from '@web/api/client';
 import { confirmAction } from '@web/composables/useConfirm';
 import { useSiteStore } from '@web/stores/site';
 import { formatUnicodeUrl } from '@web/utils/punycode';
@@ -31,20 +31,16 @@ const note = ref('');
 const errorMsg = ref('');
 
 const isUnlimited = computed(() => quota.value === null);
-const activeAllocated = computed(() => {
-  const now = Date.now();
-  return codes.value.reduce((sum, item) => {
-    if (item.isRevoked) return sum;
-    if (item.expiresAt && new Date(item.expiresAt).getTime() <= now) return sum;
-    return sum + Math.max(0, Number(item.maxUses) - Number(item.usedCount));
-  }, 0);
-});
-const allocatable = computed(() =>
-  isUnlimited.value || remaining.value === null
-    ? null
-    : Math.max(0, remaining.value - activeAllocated.value)
-);
-const canCreate = computed(() => loaded.value && !loading.value && (isUnlimited.value || (allocatable.value ?? 0) > 0));
+type InvitePage = Awaited<ReturnType<typeof api.listInvites>> & {
+  historyCursor?: string | null;
+  allocatable?: number | null;
+  activeCount?: number;
+};
+const historyCursor = ref<string | null>(null);
+const allocatable = ref<number | null>(null);
+const activeCount = ref(0);
+const canCreate = computed(() => loaded.value && !loading.value && activeCount.value < 20
+  && (isUnlimited.value || (allocatable.value ?? 0) > 0));
 const maxAllowedInput = computed(() => (isUnlimited.value ? 100000 : Math.max(1, allocatable.value ?? 1)));
 
 function syncMaxUsesInput() {
@@ -53,18 +49,27 @@ function syncMaxUsesInput() {
   }
 }
 
-async function loadInvites() {
+async function loadInvites(append = false) {
   if (!site.isPluginEnabled('invites')) return;
   loading.value = true;
   errorMsg.value = '';
   try {
-    const res = await api.listInvites();
+    const res: InvitePage = append
+      ? await apiRequest<InvitePage>('/api/auth/invites', { query: { historyBefore: historyCursor.value }, fresh: true })
+      : await api.listInvites();
     if (!Array.isArray(res?.codes)) throw new Error('Invalid invite list');
     loaded.value = true;
     quota.value = res.quota;
     usedCount.value = res.usedCount;
     remaining.value = res.remaining;
-    codes.value = res.codes;
+    allocatable.value = res.allocatable ?? res.remaining;
+    historyCursor.value = res.historyCursor ?? null;
+    activeCount.value = res.activeCount ?? 0;
+    if (append) {
+      const older = codes.value.filter(item => statusLabel(item).tone !== 'ok');
+      const rows = [...res.codes.slice(0, activeCount.value), ...older, ...res.codes.slice(activeCount.value)];
+      codes.value = [...new Map(rows.map(item => [item.id, item])).values()];
+    } else codes.value = res.codes;
     syncMaxUsesInput();
   } catch (err) {
     errorMsg.value = err instanceof ApiError ? err.message : '加载邀请码失败';
@@ -95,6 +100,8 @@ async function handleCreate() {
       note: note.value.trim() || undefined,
     });
     codes.value = [res.invite, ...codes.value];
+    if (allocatable.value !== null) allocatable.value = Math.max(0, allocatable.value - count);
+    activeCount.value++;
     quota.value = res.quota;
     usedCount.value = res.usedCount;
     remaining.value = res.remaining;
@@ -123,6 +130,7 @@ async function handleRevoke(item: InviteItem) {
   try {
     await api.revokeInvite(item.id);
     item.isRevoked = true;
+    await loadInvites();
     syncMaxUsesInput();
     site.notify('邀请码已作废', 'info');
   } catch (err) {
@@ -182,11 +190,11 @@ onMounted(() => {
             已邀请 {{ usedCount }} 人
           </template>
           <template v-else>
-            已邀请 {{ usedCount }} / {{ quota }} 人<template v-if="activeAllocated > 0"> · 可分配 {{ allocatable }}</template>
+            已邀请 {{ usedCount }} / {{ quota }} 人<template v-if="remaining !== allocatable"> · 可分配 {{ allocatable }}</template>
           </template>
         </p>
       </div>
-      <button type="button" class="ds-btn ds-btn--sm" :disabled="loading" @click="loadInvites">
+      <button type="button" class="ds-btn ds-btn--sm" :disabled="loading" @click="loadInvites()">
         {{ loading ? '刷新中…' : '刷新' }}
       </button>
     </div>
@@ -306,5 +314,8 @@ onMounted(() => {
         </div>
       </TransitionGroup>
     </Transition>
+    <button v-if="historyCursor" type="button" class="ds-btn ds-btn--sm" :disabled="loading" @click="loadInvites(true)">
+      更多历史
+    </button>
   </section>
 </template>

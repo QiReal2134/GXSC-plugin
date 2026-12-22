@@ -1,3 +1,4 @@
+import journal from '../../drizzle/meta/_journal.json';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -253,15 +254,15 @@ describe('DB & migration remediation (review #13)', () => {
         reconcileBaselineMigrations(migDb.db),
       ]);
       const totalBaselined = r1.baselined + r2.baselined;
-      expect(totalBaselined).toBe(18);
-      const winner = r1.baselined > 0 ? r1 : r2;
-      expect(winner.tags).toContain('0012_manage_title_cap');
-      expect(winner.tags).toContain('0018_reply_fk_set_null');
+      const expected = journal.entries.map(entry => entry.tag);
+      expect(totalBaselined).toBe(expected.length);
+      expect([...r1.tags, ...r2.tags]).toEqual(expected);
+      expect(await reconcileBaselineMigrations(migDb.db)).toEqual({ baselined: 0, tags: [] });
 
       const cntRes = extractRows<{ cnt: number }>(
         await migDb.db.execute(sql`SELECT COUNT(*)::int AS cnt FROM "drizzle"."__drizzle_migrations"`),
       );
-      expect(cntRes[0]?.cnt).toBe(18);
+      expect(cntRes[0]?.cnt).toBe(totalBaselined);
     } finally {
       await migDb.close();
     }

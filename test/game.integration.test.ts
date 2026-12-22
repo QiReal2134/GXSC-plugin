@@ -77,11 +77,27 @@ async function createHarness() {
     return extractSessionCookie(res);
   }
 
+  const streams: Response[] = [];
+  async function connect(...cookies: string[]) {
+    for (const cookie of cookies) {
+      const res = await req('/api/game/match/stream', { cookie });
+      expect(res.status).toBe(200);
+      streams.push(res);
+    }
+  }
+
   return {
+    connect,
     dbHandle,
     req,
     createAndLoginUser,
-    close: () => dbHandle.close(),
+    advanceMs: (ms: number) => {
+      clockMs += ms;
+    },
+    async close() {
+      await Promise.all(streams.map(res => res.body?.cancel()));
+      await dbHandle.close();
+    },
   };
 }
 
@@ -150,6 +166,8 @@ describe('Game (Level Devil) leaderboard & online 2P matchmaking APIs', () => {
   it('rolls back both ratings on a failed match record and permits a single retry', async () => {
     const host = await h.createAndLoginUser('u_tx1', 'tx_host', '房主');
     const guest = await h.createAndLoginUser('u_tx2', 'tx_guest', '访客');
+    expect((await h.req('/api/game/match/queue', { cookie: host, body: {} })).status).toBe(409);
+    await h.connect(host, guest);
     await h.req('/api/game/match/queue', { cookie: host, body: {} });
     const joined = await h.req('/api/game/match/queue', { cookie: guest, body: {} });
     const { matchId } = (await joined.json()).data.match;
@@ -172,6 +190,7 @@ describe('Game (Level Devil) leaderboard & online 2P matchmaking APIs', () => {
     const cookie2 = await h.createAndLoginUser('u_vs_2', 'vs_p2', '棕方');
     const cookie3 = await h.createAndLoginUser('u_vs_3', 'vs_p3', '旁观者');
 
+    await h.connect(cookie1, cookie2);
     const q1 = await h.req('/api/game/match/queue', { cookie: cookie1, body: {} });
     const q1Body = (await q1.json()) as Envelope<{ status: string; queuedCount: number }>;
     expect(q1Body.data?.status).toBe('queued');
@@ -225,6 +244,13 @@ describe('Game (Level Devil) leaderboard & online 2P matchmaking APIs', () => {
     // P1 wins 5 rounds (5:1)
     for (let round = 1; round <= 6; round += 1) {
       const winnerCookie = round === 2 ? cookie2 : cookie1;
+      // Instant claim before minimum round duration is rejected
+      const tooFastRes = await h.req('/api/game/match/round-win', {
+        cookie: winnerCookie,
+        body: { matchId, round },
+      });
+      expect(((await tooFastRes.json()) as Envelope<{ accepted: boolean }>).data?.accepted).toBe(false);
+      h.advanceMs(2000);
       const winRes = await h.req('/api/game/match/round-win', {
         cookie: winnerCookie,
         body: { matchId, round },
@@ -352,6 +378,7 @@ describe('Game (Level Devil) leaderboard & online 2P matchmaking APIs', () => {
     expect(peerChunk).toContain('"x":123.5');
 
     // 4. P1 wins round 1 -> both receive round_start via SSE
+    h.advanceMs(2000);
     await h.req('/api/game/match/round-win', {
       cookie: cookie1,
       body: { matchId, round: 1 },
@@ -424,10 +451,32 @@ describe('Game (Level Devil) leaderboard & online 2P matchmaking APIs', () => {
   });
 });
 
+it('expires unrenewed queue entries and skips disconnected opponents', () => {
+  let now = 0;
+  const mm = new GameMatchmaker([], { now: () => now });
+  const a = { userId: 'a', name: 'A', avatarUrl: null, rating: 1000 };
+  const b = { ...a, userId: 'b' };
+  const connect = (id: string) => mm.registerStream(id, () => {}, async () => computeEloUpdate(1000, 1000, 0));
+  expect(mm.enqueue(a).status).toBe('offline');
+  const leave = connect('a');
+  connect('b');
+  expect(mm.enqueue(a).status).toBe('queued');
+  now += 40_000;
+  mm.renewQueue('a');
+  now += 40_000;
+  expect(mm.getLobbyCounts().queuedCount).toBe(1);
+  now += 40_000;
+  expect(mm.getLobbyCounts().queuedCount).toBe(0);
+  mm.enqueue(a);
+  leave();
+  expect(mm.enqueue(b).status).toBe('queued');
+});
+
 it('holds players during settlement and restores the round after a failed score write', async () => {
-  const matches = new GameMatchmaker();
+  const matches = new GameMatchmaker([], { minRoundDurationMs: 0 });
   const a = { userId: 'a', name: 'A', avatarUrl: null, rating: 1000 };
   const b = { ...a, userId: 'b', name: 'B' };
+  for (const player of [a, b]) matches.registerStream(player.userId, () => {}, async () => computeEloUpdate(1000, 1000, 0));
   matches.enqueue(a);
   const id = matches.enqueue(b).match!.matchId;
   const scores: number[] = [];

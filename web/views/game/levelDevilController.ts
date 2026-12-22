@@ -123,7 +123,19 @@ interface LevelDevilGlobal {
   };
 }
 
-const STORAGE_KEY = 'level_devil_poki_exact_v3';
+const LEGACY_KEY = 'level_devil_poki_exact_v3';
+export function gameSaveKey(uid: string | null) {
+  return uid ? `${LEGACY_KEY}:user:${uid}` : `${LEGACY_KEY}:guest`;
+}
+
+export function canvasPoint(rect: Pick<DOMRect, 'width' | 'height' | 'top' | 'left'>,
+  width: number, height: number, clientX: number, clientY: number) {
+  const scale = Math.min(rect.width / width, rect.height / height);
+  if (!(scale > 0) || !Number.isFinite(scale)) return null;
+  const x = (clientX - rect.left - (rect.width - width * scale) / 2) / scale;
+  const y = (clientY - rect.top - (rect.height - height * scale) / 2) / scale;
+  return x < 0 || y < 0 || x > width || y > height ? null : { x, y };
+}
 const CORE_SCRIPTS = [
   '/game/js/audio.js',
   '/game/js/worlds.js',
@@ -289,11 +301,15 @@ export class LevelDevilController {
   private deathsSinceLastSync = 0;
   private lastStateBroadcast = '';
 
+  private readonly storageKey: string;
+
   constructor(
     ld: LevelDevilGlobal,
     canvas: HTMLCanvasElement,
-    callbacks: LevelDevilControllerCallbacks = {}
+    callbacks: LevelDevilControllerCallbacks = {},
+    uid: string | null = null
   ) {
+    this.storageKey = gameSaveKey(uid);
     this.ld = ld;
     this.canvas = canvas;
     this.callbacks = callbacks;
@@ -360,16 +376,17 @@ export class LevelDevilController {
     this.raceLevels = all.filter((l) => !this.podiums.includes(l));
   }
 
-  private loadSave(): LevelDevilSave {
+  private loadSave(key = this.storageKey): LevelDevilSave {
     let parsed: Record<string, unknown> = {};
     try {
-      const raw = window.localStorage.getItem(STORAGE_KEY);
+      const raw = window.localStorage.getItem(key);
       if (raw) {
         const data = JSON.parse(raw);
         if (!data || typeof data !== 'object' || Array.isArray(data)) throw new Error('Invalid save');
         parsed = data as Record<string, unknown>;
       }
     } catch {
+      if (key === LEGACY_KEY) throw new Error('旧存档读取失败');
       this.readFailed = true;
     }
     const clean = <T,>(arr: unknown, valid: (item: unknown) => item is T): T[] =>
@@ -394,10 +411,26 @@ export class LevelDevilController {
     };
   }
 
+  hasLegacySave(): boolean {
+    try { return !this.readFailed && Boolean(window.localStorage.getItem(LEGACY_KEY)); }
+    catch { return false; }
+  }
+
+  importLegacySave(): LevelDevilSave {
+    if (!this.hasLegacySave()) throw new Error('没有可导入的旧存档');
+    const merged = this.mergeCloudSave(this.loadSave(LEGACY_KEY));
+    // Never remove the old copy if the browser declined to save the merge.
+    if (window.localStorage.getItem(this.storageKey) !== JSON.stringify(this.save)) {
+      throw new Error('存档保存失败');
+    }
+    window.localStorage.removeItem(LEGACY_KEY);
+    return merged;
+  }
+
   private persistSave(): void {
     if (this.readFailed) return;
     try {
-      window.localStorage.setItem(STORAGE_KEY, JSON.stringify(this.save));
+      window.localStorage.setItem(this.storageKey, JSON.stringify(this.save));
     } catch {
       /* ignore quota errors */
     }
@@ -836,10 +869,10 @@ export class LevelDevilController {
     return px >= r.x && px <= r.x + r.w && py >= r.y && py <= r.y + r.h;
   }
 
-  private getCanvasCoords(e: PointerEvent): { x: number; y: number } {
-    const rect = this.canvas.getBoundingClientRect();
-    const cx = ((e.clientX - rect.left) / rect.width) * this.ld.CANVAS_W;
-    const cy = ((e.clientY - rect.top) / rect.height) * this.ld.CANVAS_H;
+  private getCanvasCoords(e: PointerEvent) {
+    const point = canvasPoint(this.canvas.getBoundingClientRect(), this.ld.CANVAS_W, this.ld.CANVAS_H, e.clientX, e.clientY);
+    if (!point) return null;
+    const { x: cx, y: cy } = point;
     if (this.uiState.screen === 'map') {
       return { x: cx, y: cy };
     }
@@ -914,7 +947,9 @@ export class LevelDevilController {
   }
 
   private onPointerMove = (e: PointerEvent) => {
-    const { x, y } = this.getCanvasCoords(e);
+    const point = this.getCanvasCoords(e);
+    if (!point) return;
+    const { x, y } = point;
     if (this.uiState.screen === 'start') {
       if (this.pointInRect(x, y, this.ld.UI_RECTS.start1P!)) this.uiState.selectedStartCard = 0;
       else if (this.pointInRect(x, y, this.ld.UI_RECTS.start2P!)) this.uiState.selectedStartCard = 1;
@@ -932,10 +967,11 @@ export class LevelDevilController {
   };
 
   private onPointerDown = (e: PointerEvent) => {
+    const point = this.getCanvasCoords(e);
+    if (!point || this.blocked()) return;
     this.canvas.focus({ preventScroll: true });
-    if (this.blocked()) return;
     this.ld.sfx.ensureContext();
-    const { x, y } = this.getCanvasCoords(e);
+    const { x, y } = point;
     const R = this.ld.UI_RECTS;
 
     if (this.uiState.screen === 'start') {

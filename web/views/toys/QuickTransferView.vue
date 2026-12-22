@@ -88,8 +88,10 @@ function clearFile() {
 }
 
 async function submitSend() {
+  if (sending.value) return;
   sendError.value = '';
-  const text = textContent.value.trim();
+  const draft = textContent.value;
+  const text = draft.trim();
   const file = selectedFile.value;
   if (!text && !file) {
     sendError.value = '请输入文字/代码或选择文件';
@@ -110,8 +112,8 @@ async function submitSend() {
         ttlMinutes: ttlMinutes.value,
       });
     }
-    textContent.value = '';
-    clearFile();
+    if (textContent.value === draft) textContent.value = '';
+    if (selectedFile.value === file) clearFile();
     site.notify('取件码已生成', 'success');
   } catch (err) {
     sendError.value = err instanceof Error ? err.message : '发送失败';

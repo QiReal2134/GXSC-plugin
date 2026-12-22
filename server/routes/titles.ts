@@ -219,17 +219,18 @@ export function createTitleRoutes(deps: AppDeps) {
       if (!parsed.ok) return parsed.response;
       const { titleId, userIds } = parsed.data;
 
-      const [title] = await db.select().from(customTitles).where(eq(customTitles.id, titleId)).limit(1);
-      if (!title) return fail(c, ERROR_CODES.NOT_FOUND, '称号不存在', 404);
-
       const uniqueIds = [...new Set(userIds)];
 
       /* 单人持有上限校验 + 目标用户权限校验 + 授予必须在同一事务内完成。
-         在事务内先对【每个目标用户】按 id 升序取事务级 advisory 锁，再在锁内查询目标用户、校验 op、统计与插入，
-         避免事务外 TOCTOU 与并发超限。 */
+         先锁称号本身（与 PATCH/DELETE 对齐锁顺序），再按 id 升序锁每个目标用户，
+         避免事务外 TOCTOU、并发删称号触发 FK 500 或低权限绕过 OP 校验。 */
       const nowMs = deps.now ? deps.now() : Date.now();
       const now = new Date(nowMs);
       const txResult = await db.transaction(async (tx) => {
+        await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${`custom-title:${titleId}`}))`);
+        const [title] = await tx.select().from(customTitles).where(eq(customTitles.id, titleId)).limit(1);
+        if (!title) return { kind: 'title_not_found' as const };
+
         for (const uid of [...uniqueIds].sort()) {
           await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${`title-grant-user:${uid}`}))`);
         }
@@ -303,6 +304,7 @@ export function createTitleRoutes(deps: AppDeps) {
         };
       });
 
+      if (txResult.kind === 'title_not_found') return fail(c, ERROR_CODES.NOT_FOUND, '称号不存在', 404);
       if (txResult.kind === 'not_found') return fail(c, ERROR_CODES.NOT_FOUND, '未找到目标用户', 404);
       if (txResult.kind === 'forbidden') return fail(c, ERROR_CODES.FORBIDDEN, OP_DENIED_MESSAGE, 403);
       const { toGrant, skipped } = txResult;
@@ -322,23 +324,28 @@ export function createTitleRoutes(deps: AppDeps) {
       if (!parsed.ok) return parsed.response;
       const { titleId, userIds } = parsed.data;
 
-      const [title] = await db.select().from(customTitles).where(eq(customTitles.id, titleId)).limit(1);
-      if (!title) return fail(c, ERROR_CODES.NOT_FOUND, '称号不存在', 404);
-
       const uniqueIds = [...new Set(userIds)];
-      /* op 校验：只能收回 op 严格低于自己的账号 */
-      const targets = await db
-        .select({ id: users.id, role: users.role, permissions: users.permissions })
-        .from(users)
-        .where(inArray(users.id, uniqueIds));
-      const blocked = targets.find((t) => !canOperateOnRow(user, t));
-      if (blocked) {
-        return fail(c, ERROR_CODES.FORBIDDEN, OP_DENIED_MESSAGE, 403);
-      }
-
       const nowMs = deps.now ? deps.now() : Date.now();
       const now = new Date(nowMs);
-      const revoked = await db.transaction(async (tx) => {
+      const txResult = await db.transaction(async (tx) => {
+        await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${`custom-title:${titleId}`}))`);
+        const [title] = await tx.select().from(customTitles).where(eq(customTitles.id, titleId)).limit(1);
+        if (!title) return { kind: 'title_not_found' as const };
+
+        for (const uid of [...uniqueIds].sort()) {
+          await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${`title-grant-user:${uid}`}))`);
+        }
+
+        /* op 校验必须在事务与锁内执行，防止并发提权 TOCTOU */
+        const targets = await tx
+          .select({ id: users.id, role: users.role, permissions: users.permissions })
+          .from(users)
+          .where(inArray(users.id, uniqueIds));
+        const blocked = targets.find((t) => !canOperateOnRow(user, t));
+        if (blocked) {
+          return { kind: 'forbidden' as const };
+        }
+
         const removed = await tx
           .delete(userCustomTitles)
           .where(
@@ -357,12 +364,15 @@ export function createTitleRoutes(deps: AppDeps) {
           { message: `收回称号「${title.name}」，影响 ${removed.length} 位用户`, userIds: uniqueIds },
           now,
         );
-        return removed.length;
+        return { kind: 'ok' as const, revoked: removed.length };
       });
+
+      if (txResult.kind === 'title_not_found') return fail(c, ERROR_CODES.NOT_FOUND, '称号不存在', 404);
+      if (txResult.kind === 'forbidden') return fail(c, ERROR_CODES.FORBIDDEN, OP_DENIED_MESSAGE, 403);
 
       for (const uid of uniqueIds) {
         invalidateUserCustomTitlesCache(db, uid);
       }
-      return ok(c, { revoked, titleId });
+      return ok(c, { revoked: txResult.revoked, titleId });
     });
 }

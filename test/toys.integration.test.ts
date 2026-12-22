@@ -1,5 +1,6 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { eq } from 'drizzle-orm';
+import { cleanupExpiredTransfers } from '../server';
 import { createApp } from '@server/app';
 import { createPgliteDb, type PgliteDbHandle } from '@server/db/client';
 import { forbiddenWords, toyTransfers, users } from '@server/db/schema';
@@ -110,6 +111,36 @@ describe('Toys Section Integration Suite (Quick Transfer / Quiz / Truth Challeng
 
   afterEach(async () => {
     await h.dbHandle.close();
+  });
+
+  it('refunds the IP reservation if the account quota service fails', async () => {
+    const cookie = await h.initSite();
+    const put = h.kv.put.bind(h.kv);
+    let ipKey = '';
+    const spy = vi.spyOn(h.kv, 'put').mockImplementation(async (key, value, opts) => {
+      if (key.startsWith('toy_transfer_ip_bytes:')) ipKey = key;
+      if (key.startsWith('toy_transfer_user_bytes:')) throw new Error('quota unavailable');
+      return put(key, value, opts);
+    });
+    try {
+      const body = new FormData();
+      body.append('file', new File(['demo'], 'a.txt'));
+      const res = await h.req('/api/toys/transfer/file', { body, cookie });
+      expect(res.status).toBe(500);
+      expect(ipKey).toBeTruthy();
+      expect(JSON.parse((await h.kv.get(ipKey))!).count).toBe(0);
+      expect(await h.dbHandle.db.select().from(toyTransfers)).toHaveLength(0);
+    } finally { spy.mockRestore(); }
+  });
+
+  it('cleans up expired transfers without another upload and retains active files', async () => {
+    const now = new Date();
+    await h.dbHandle.db.insert(toyTransfers).values([0, 1, 2].map(n => ({
+      id: 'test' + n, code: '12345' + n, expiresAt: new Date(now.getTime() + n - 1),
+      fileData: Buffer.from('file'), fileSize: 4, fileName: 'test.txt',
+    })));
+    await cleanupExpiredTransfers(h.dbHandle.db, now);
+    expect((await h.dbHandle.db.select().from(toyTransfers)).map(item => item.id)).toEqual(['test2']);
   });
 
   it('圣诞树：账号隔离、撤回、重复提交、北京时间解锁和往年归档', async () => {

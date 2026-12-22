@@ -25,6 +25,7 @@ import {
 } from '../services/game-matchmaker';
 import type { DbTransaction } from '../../../server/db/client';
 import { isNotEffectivelyBannedSql } from '../../../server/routes/ban-filter';
+import { checkRouteRateLimit } from '../../../server/middleware/rate-limit';
 import { fail, ok, parseJsonBody, parseQuery, type AppDeps, type AppHonoEnv } from '../../../server/routes/context';
 
 function sanitizeCompletedList(arr: unknown): number[] {
@@ -54,11 +55,29 @@ function sanitizeKeysList(arr: unknown): string[] {
 }
 
 export function createGameRoutes(deps: AppDeps) {
+  const getNowMs = () => (deps.now ? deps.now() : Date.now());
   const matchmaker = new GameMatchmaker(
     deps.env.GAME_STUN_URLS.split(',')
       .map((url) => url.trim())
-      .filter((url) => /^stuns?:\S+$/i.test(url))
+      .filter((url) => /^stuns?:\S+$/i.test(url)),
+    { now: getNowMs }
   );
+
+  async function enforceLimit(
+    c: Parameters<typeof fail>[0],
+    bucket: string,
+    subject: string,
+    limit: number,
+    windowMs: number,
+    nowMs = getNowMs()
+  ) {
+    const rl = await checkRouteRateLimit(deps.kv, bucket, subject, limit, windowMs, nowMs);
+    if (!rl.allowed) {
+      c.header('Retry-After', String(rl.retryAfterSec));
+      return fail(c, ERROR_CODES.RATE_LIMITED, '操作过于频繁，请稍后再试', 429);
+    }
+    return null;
+  }
 
   async function loadUserRating(userId: string): Promise<number> {
     const rows = await deps.db
@@ -311,6 +330,8 @@ export function createGameRoutes(deps: AppDeps) {
     .post('/progress', async (c) => {
       const user = c.get('user');
       if (!user) return fail(c, ERROR_CODES.UNAUTHORIZED, '请先登录', 401);
+      const limited = await enforceLimit(c, 'game_progress', user.id, 30, 60_000);
+      if (limited) return limited;
 
       const parsed = await parseJsonBody(c, gameProgressSyncSchema);
       if (!parsed.ok) return parsed.response;
@@ -324,11 +345,13 @@ export function createGameRoutes(deps: AppDeps) {
         const keys = sanitizeKeysList([
           ...sanitizeKeysList(existing.collectedKeysJson), ...parsed.data.keys,
         ]);
+        const incomingSeconds = Math.floor(parsed.data.playSeconds);
+        const minPlaySeconds = completed.length > existing.completedCount ? completed.length : 0;
         const counts = {
           completedCount: completed.length,
           keysCount: keys.length,
           totalDeaths: Math.max(existing.totalDeaths, parsed.data.totalDeaths),
-          playSeconds: Math.max(existing.playSeconds, Math.floor(parsed.data.playSeconds)),
+          playSeconds: Math.max(existing.playSeconds, incomingSeconds, minPlaySeconds),
         };
         await tx.update(gameLevelDevilStats).set({
           ...counts,
@@ -342,9 +365,11 @@ export function createGameRoutes(deps: AppDeps) {
     })
 
     /* 5. 在线双人匹配 SSE 实时事件流 */
-    .get('/match/stream', (c) => {
+    .get('/match/stream', async (c) => {
       const user = c.get('user');
       if (!user) return fail(c, ERROR_CODES.UNAUTHORIZED, '请先登录', 401);
+      const limited = await enforceLimit(c, 'game_stream', user.id, 20, 60_000);
+      if (limited) return limited;
 
       const encoder = new TextEncoder();
       let cleanup: (() => void) | null = null;
@@ -352,44 +377,62 @@ export function createGameRoutes(deps: AppDeps) {
 
       const stream = new ReadableStream<Uint8Array>({
         start(controller) {
+          let closed = false;
+          const shutdown = () => {
+            if (closed) return;
+            closed = true;
+            if (pingTimer) {
+              clearInterval(pingTimer);
+              pingTimer = null;
+            }
+            const fn = cleanup;
+            cleanup = null;
+            fn?.();
+            try {
+              controller.close();
+            } catch {
+              /* ignore */
+            }
+          };
+
           const send = (event: string, data: unknown) => {
+            if (closed) return;
             try {
               const chunk = `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
               controller.enqueue(encoder.encode(chunk));
             } catch {
-              /* stream closed */
+              shutdown();
             }
           };
 
-          cleanup = matchmaker.registerStream(user.id, send, persistMatchFinish, c.req.query('p2p') === '1');
+          cleanup = matchmaker.registerStream(
+            user.id,
+            send,
+            persistMatchFinish,
+            c.req.query('p2p') === '1',
+            shutdown
+          );
           pingTimer = setInterval(() => {
+            if (closed) return;
             try {
               controller.enqueue(encoder.encode(': ping\n\n'));
+              matchmaker.renewQueue(user.id);
             } catch {
-              if (pingTimer) clearInterval(pingTimer);
+              shutdown();
             }
           }, 20_000);
           pingTimer.unref?.();
 
-          c.req.raw.signal.addEventListener(
-            'abort',
-            () => {
-              if (pingTimer) clearInterval(pingTimer);
-              cleanup?.();
-              cleanup = null;
-              try {
-                controller.close();
-              } catch {
-                /* ignore */
-              }
-            },
-            { once: true }
-          );
+          c.req.raw.signal.addEventListener('abort', shutdown, { once: true });
         },
         cancel() {
-          if (pingTimer) clearInterval(pingTimer);
-          cleanup?.();
+          if (pingTimer) {
+            clearInterval(pingTimer);
+            pingTimer = null;
+          }
+          const fn = cleanup;
           cleanup = null;
+          fn?.();
         },
       });
 
@@ -408,16 +451,21 @@ export function createGameRoutes(deps: AppDeps) {
     .post('/match/queue', async (c) => {
       const user = c.get('user');
       if (!user) return fail(c, ERROR_CODES.UNAUTHORIZED, '请先登录', 401);
+      const limited = await enforceLimit(c, 'game_queue', user.id, 30, 60_000);
+      if (limited) return limited;
 
       const player = await buildPlayerInfo(user);
       const res = matchmaker.enqueue(player);
+      if (res.status === 'offline') return fail(c, ERROR_CODES.CONFLICT, '请先连接对战服务', 409);
       return ok(c, res);
     })
 
     /* 7. 取消匹配 / 关闭等待房间 */
-    .post('/match/queue/cancel', (c) => {
+    .post('/match/queue/cancel', async (c) => {
       const user = c.get('user');
       if (!user) return fail(c, ERROR_CODES.UNAUTHORIZED, '请先登录', 401);
+      const limited = await enforceLimit(c, 'game_queue_cancel', user.id, 30, 60_000);
+      if (limited) return limited;
 
       matchmaker.cancelWaiting(user.id);
       return ok(c, { cancelled: true });
@@ -427,6 +475,8 @@ export function createGameRoutes(deps: AppDeps) {
     .post('/match/room', async (c) => {
       const user = c.get('user');
       if (!user) return fail(c, ERROR_CODES.UNAUTHORIZED, '请先登录', 401);
+      const limited = await enforceLimit(c, 'game_room_create', user.id, 20, 60_000);
+      if (limited) return limited;
 
       const player = await buildPlayerInfo(user);
       const res = matchmaker.createRoom(player);
@@ -440,6 +490,8 @@ export function createGameRoutes(deps: AppDeps) {
     .post('/match/room/join', async (c) => {
       const user = c.get('user');
       if (!user) return fail(c, ERROR_CODES.UNAUTHORIZED, '请先登录', 401);
+      const limited = await enforceLimit(c, 'game_room_join', user.id, 30, 60_000);
+      if (limited) return limited;
 
       const parsed = await parseJsonBody(c, gameJoinRoomSchema);
       if (!parsed.ok) return parsed.response;
@@ -456,6 +508,8 @@ export function createGameRoutes(deps: AppDeps) {
     .post('/match/signal', async (c) => {
       const user = c.get('user');
       if (!user) return fail(c, ERROR_CODES.UNAUTHORIZED, '请先登录', 401);
+      const limited = await enforceLimit(c, 'game_signal', user.id, 30, 60_000);
+      if (limited) return limited;
 
       const parsed = await parseJsonBody(c, gameMatchSignalSchema);
       if (!parsed.ok) return parsed.response;
@@ -466,6 +520,8 @@ export function createGameRoutes(deps: AppDeps) {
     .post('/match/sync', async (c) => {
       const user = c.get('user');
       if (!user) return fail(c, ERROR_CODES.UNAUTHORIZED, '请先登录', 401);
+      const limited = await enforceLimit(c, 'game_sync', user.id, 1800, 60_000);
+      if (limited) return limited;
 
       const parsed = await parseJsonBody(c, gameMatchStateSyncSchema);
       if (!parsed.ok) return parsed.response;
@@ -478,6 +534,8 @@ export function createGameRoutes(deps: AppDeps) {
     .post('/match/round-win', async (c) => {
       const user = c.get('user');
       if (!user) return fail(c, ERROR_CODES.UNAUTHORIZED, '请先登录', 401);
+      const limited = await enforceLimit(c, 'game_round_win', user.id, 30, 60_000);
+      if (limited) return limited;
 
       const parsed = await parseJsonBody(c, gameMatchRoundWinSchema);
       if (!parsed.ok) return parsed.response;
@@ -495,6 +553,8 @@ export function createGameRoutes(deps: AppDeps) {
     .post('/match/leave', async (c) => {
       const user = c.get('user');
       if (!user) return fail(c, ERROR_CODES.UNAUTHORIZED, '请先登录', 401);
+      const limited = await enforceLimit(c, 'game_leave', user.id, 20, 60_000);
+      if (limited) return limited;
 
       const parsed = await parseJsonBody(c, gameMatchLeaveSchema);
       if (!parsed.ok) return parsed.response;

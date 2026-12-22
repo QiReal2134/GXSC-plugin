@@ -21,6 +21,7 @@ import {
   users,
 } from '../../../../server/db/schema.js';
 import { getCachedSiteConfigRow } from '../../../../server/db/queries/config.js';
+import { isNotEffectivelyBannedOrNullSql } from '../../../../server/routes/ban-filter.js';
 import { loadCustomTitlesForUsers } from '../../queries/custom-titles.js';
 import {
   canUserSeePost,
@@ -184,7 +185,7 @@ export async function listRecommendations(
             eq(posts.isArchived, false),
             eq(posts.status, 'published'),
             ne(posts.visibility, 'private'),
-            or(isNull(users.isBanned), eq(users.isBanned, false)),
+            isNotEffectivelyBannedOrNullSql(new Date(nowMs)),
           ),
         )
         .orderBy(desc(posts.createdAt))
@@ -231,7 +232,7 @@ export async function listRecommendations(
     eq(posts.isDeleted, false),
     eq(posts.isArchived, false),
     eq(posts.status, 'published'),
-    or(isNull(users.isBanned), eq(users.isBanned, false))!,
+    isNotEffectivelyBannedOrNullSql(new Date(nowMs)),
   ];
 
   if (excludePostIds.length > 0) {

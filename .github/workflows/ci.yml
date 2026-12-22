@@ -1,0 +1,40 @@
+name: Cardien compatibility
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      core_ref:
+        description: Cardien commit or release tag
+        type: string
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: plugin
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: QiReal2134/Cardien
+          ref: ${{ inputs.core_ref || vars.CARDIEN_CORE_REF || 'main' }}
+          path: core
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: core/package-lock.json
+      - run: |
+          git -C core rev-parse HEAD
+          git -C plugin rev-parse HEAD
+          node core/scripts/components.mjs install plugin
+          node core/scripts/components.mjs status
+          npm --prefix core ci --no-audit --no-fund
+          npm --prefix core run check -- --serial

@@ -31,6 +31,7 @@ export interface ActiveMatch {
   deck: number[];
   status: 'active' | 'settling' | 'finished';
   createdAt: number;
+  roundStartedAt: number;
   updatedAt: number;
   peerSession?: { id: string; next: 'offer' | 'answer' | 'done' };
 }
@@ -58,11 +59,12 @@ export type OnMatchFinishFn = (
 interface StreamClient {
   p2p: boolean;
   send: (event: string, data: unknown) => void;
+  close?: () => void;
 }
 
 interface QueueEntry {
   player: MatchPlayerInfo;
-  joinedAt: number;
+  renewedAt: number;
 }
 
 interface WaitingRoom {
@@ -74,7 +76,11 @@ interface WaitingRoom {
 const ROOM_CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 const ROOM_TTL_MS = 10 * 60_000;
 const MATCH_IDLE_TTL_MS = 15 * 60_000;
+const QUEUE_TTL_MS = 60_000;
 const DISCONNECT_GRACE_MS = 12_000;
+const DISCONNECT_RETRY_MS = 30_000;
+const MAX_STREAMS_PER_USER = 3;
+const MIN_ROUND_DURATION_MS = 1500;
 
 function buildShuffledDeck(): number[] {
   const deck = Array.from({ length: GAME_VERSUS_RACE_COUNT }, (_, i) => i);
@@ -124,7 +130,16 @@ export function computeEloUpdate(
 }
 
 export class GameMatchmaker {
-  constructor(private readonly stunUrls: string[] = []) {}
+  private readonly now: () => number;
+  private readonly minRoundDurationMs: number;
+
+  constructor(
+    private readonly stunUrls: string[] = [],
+    opts: { now?: () => number; minRoundDurationMs?: number } = {},
+  ) {
+    this.now = opts.now ?? (() => Date.now());
+    this.minRoundDurationMs = opts.minRoundDurationMs ?? MIN_ROUND_DURATION_MS;
+  }
 
   private readonly streams = new Map<string, Set<StreamClient>>();
   private readonly queue = new Map<string, QueueEntry>();
@@ -134,7 +149,15 @@ export class GameMatchmaker {
   private readonly userToMatch = new Map<string, string>();
   private readonly disconnectTimers = new Map<string, ReturnType<typeof setTimeout>>();
 
-  private cleanupStale(nowMs = Date.now()): void {
+  renewQueue(userId: string) {
+    const entry = this.queue.get(userId);
+    if (entry && this.streams.has(userId)) entry.renewedAt = this.now();
+  }
+
+  private cleanupStale(nowMs = this.now()): void {
+    for (const [uid, entry] of this.queue) {
+      if (nowMs - entry.renewedAt >= QUEUE_TTL_MS) this.queue.delete(uid);
+    }
     for (const [code, room] of this.rooms.entries()) {
       if (nowMs - room.createdAt > ROOM_TTL_MS) {
         this.rooms.delete(code);
@@ -193,15 +216,28 @@ export class GameMatchmaker {
     userId: string,
     send: (event: string, data: unknown) => void,
     onMatchFinish: OnMatchFinishFn,
-    p2p = false
+    p2p = false,
+    close?: () => void
   ): () => void {
-    const client: StreamClient = { p2p, send };
+    this.cleanupStale();
+    const client: StreamClient = { p2p, send, close };
     let set = this.streams.get(userId);
     if (!set) {
       set = new Set();
       this.streams.set(userId, set);
     }
+    while (set.size >= MAX_STREAMS_PER_USER) {
+      const oldest = set.values().next().value;
+      if (!oldest) break;
+      set.delete(oldest);
+      try {
+        oldest.close?.();
+      } catch {
+        /* ignore broken stream close */
+      }
+    }
     set.add(client);
+    this.renewQueue(userId);
 
     const existingTimer = this.disconnectTimers.get(userId);
     if (existingTimer) {
@@ -246,7 +282,7 @@ export class GameMatchmaker {
       return clients?.size === 1 && clients.values().next().value?.p2p;
     });
     if (!ready && !match.peerSession) return;
-    match.updatedAt = Date.now();
+    match.updatedAt = this.now();
     if (!ready) {
       delete match.peerSession;
       for (const id of players) this.pushToUser(id, 'peer_stop', { matchId: match.id });
@@ -270,7 +306,7 @@ export class GameMatchmaker {
     return true;
   }
 
-  private scheduleDisconnectGrace(userId: string, onMatchFinish: OnMatchFinishFn): void {
+  private scheduleDisconnectGrace(userId: string, onMatchFinish: OnMatchFinishFn, delayMs = DISCONNECT_GRACE_MS): void {
     if (this.disconnectTimers.has(userId)) return;
     const timer = setTimeout(() => {
       this.disconnectTimers.delete(userId);
@@ -288,10 +324,13 @@ export class GameMatchmaker {
       const matchId = this.userToMatch.get(userId);
       if (matchId) {
         void this.finishByLeave(userId, matchId, 'disconnect', onMatchFinish).catch(error => {
-          console.error('[game] 对局结算失败', matchId, error);
+          console.error('[game] 对局结算失败，将在稍后重试', matchId, error);
+          if (!this.streams.has(userId) && this.userToMatch.get(userId) === matchId && this.matches.has(matchId)) {
+            this.scheduleDisconnectGrace(userId, onMatchFinish, DISCONNECT_RETRY_MS);
+          }
         });
       }
-    }, DISCONNECT_GRACE_MS);
+    }, delayMs);
     timer.unref?.();
     this.disconnectTimers.set(userId, timer);
   }
@@ -308,7 +347,7 @@ export class GameMatchmaker {
   private createActiveMatch(p1: MatchPlayerInfo, p2: MatchPlayerInfo): ActiveMatch {
     const deck = buildShuffledDeck();
     const levelIdx = drawNextLevel(deck);
-    const now = Date.now();
+    const now = this.now();
     const match: ActiveMatch = {
       id: randomId('ldm'),
       p1,
@@ -319,6 +358,7 @@ export class GameMatchmaker {
       deck,
       status: 'active',
       createdAt: now,
+      roundStartedAt: now,
       updatedAt: now,
     };
     this.matches.set(match.id, match);
@@ -332,11 +372,12 @@ export class GameMatchmaker {
   }
 
   enqueue(player: MatchPlayerInfo): {
-    status: 'matched' | 'queued';
+    status: 'matched' | 'queued' | 'offline';
     match?: ReturnType<GameMatchmaker['serializeMatchForUser']>;
     queuedCount: number;
   } {
     this.cleanupStale();
+    if (!this.streams.has(player.userId)) return { status: 'offline', queuedCount: this.queue.size };
     const existingMatchId = this.userToMatch.get(player.userId);
     if (existingMatchId) {
       const existingMatch = this.matches.get(existingMatchId);
@@ -354,7 +395,7 @@ export class GameMatchmaker {
     // Find first waiting opponent
     let opponentEntry: QueueEntry | null = null;
     for (const [uid, entry] of this.queue.entries()) {
-      if (uid !== player.userId) {
+      if (uid !== player.userId && this.streams.has(uid)) {
         opponentEntry = entry;
         this.queue.delete(uid);
         break;
@@ -370,7 +411,7 @@ export class GameMatchmaker {
       };
     }
 
-    this.queue.set(player.userId, { player, joinedAt: Date.now() });
+    this.queue.set(player.userId, { player, renewedAt: this.now() });
     return { status: 'queued', queuedCount: this.queue.size };
   }
 
@@ -386,7 +427,7 @@ export class GameMatchmaker {
     }
     this.removeUserFromWaiting(player.userId);
     const code = generateRoomCode(this.rooms);
-    this.rooms.set(code, { code, host: player, createdAt: Date.now() });
+    this.rooms.set(code, { code, host: player, createdAt: this.now() });
     this.userToRoom.set(player.userId, code);
     return { code };
   }
@@ -431,7 +472,7 @@ export class GameMatchmaker {
     } else {
       return false;
     }
-    match.updatedAt = Date.now();
+    match.updatedAt = this.now();
     this.pushToUser(opponentId, 'peer_state', {
       ...payload,
       slot,
@@ -448,6 +489,10 @@ export class GameMatchmaker {
     const match = this.matches.get(matchId);
     if (!match || match.status !== 'active') return { accepted: false };
     if (match.round !== round) return { accepted: false };
+    const nowMs = this.now();
+    if (this.minRoundDurationMs > 0 && nowMs - match.roundStartedAt < this.minRoundDurationMs) {
+      return { accepted: false };
+    }
 
     let winnerSlot: 0 | 1;
     if (match.p1.userId === userId) winnerSlot = 0;
@@ -456,7 +501,7 @@ export class GameMatchmaker {
 
     if (winnerSlot === 0) match.scores.p1 += 1;
     else match.scores.p2 += 1;
-    match.updatedAt = Date.now();
+    match.updatedAt = nowMs;
 
     if (match.scores.p1 >= GAME_VERSUS_WIN_SCORE || match.scores.p2 >= GAME_VERSUS_WIN_SCORE) {
       try {
@@ -471,6 +516,7 @@ export class GameMatchmaker {
     }
 
     match.round += 1;
+    match.roundStartedAt = nowMs;
     match.levelIdx = drawNextLevel(match.deck);
     const nextRoundPayload = {
       matchId: match.id,
@@ -517,7 +563,7 @@ export class GameMatchmaker {
       ratingRes = await onMatchFinish(match, winnerSlot, reason);
     } catch (error) {
       match.status = 'active';
-      match.updatedAt = Date.now();
+      match.updatedAt = this.now();
       throw error;
     }
     match.status = 'finished';

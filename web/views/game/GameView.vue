@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue';
+import { confirmAction } from '@web/composables/useConfirm';
 import { api } from '@web/api/client';
 import { isPluginEnabled } from '@shared/plugins';
 import type { GameMatchState, GamePeerSession } from '@shared/schemas/game';
@@ -54,6 +55,8 @@ const loadingRuntime = ref(true);
 const runtimeError = ref('');
 
 let controller: LevelDevilController | null = null;
+let generation = 0;
+const legacyAvailable = ref(false);
 let eventSource: EventSource | null = null;
 let gamePeer: GamePeer | null = null;
 let syncInFlight = false;
@@ -175,11 +178,14 @@ function winRate(wins: number, losses: number): string {
   return `${Math.round((wins / total) * 100)}%`;
 }
 
+let boardSeq = 0;
 async function loadLeaderboard() {
+  const seq = ++boardSeq;
   boardLoading.value = true;
   try {
     if (boardTab.value === 'recent') {
       const lobby = await api.getGameLobby();
+      if (seq !== boardSeq) return;
       lobbyStats.value = {
         queuedCount: lobby.queuedCount,
         activeMatches: lobby.activeMatches,
@@ -188,19 +194,21 @@ async function loadLeaderboard() {
       recentMatches.value = lobby.recentMatches;
     } else {
       const res = await api.getGameLeaderboard(boardTab.value, 30);
+      if (seq !== boardSeq) return;
       boardItems.value = res.items;
       myBoardStats.value = res.myStats;
       lobbyStats.value = res.lobby;
     }
   } catch (err) {
+    if (seq !== boardSeq) return;
     site.notify(err instanceof Error ? err.message : '加载排行榜失败', 'error');
   } finally {
-    boardLoading.value = false;
+    if (seq === boardSeq) boardLoading.value = false;
   }
 }
 
-async function syncProgressToServer(save: LevelDevilSave) {
-  if (!auth.isLoggedIn) return;
+async function syncProgressToServer(save: LevelDevilSave, seq: number) {
+  if (!auth.isLoggedIn || seq !== generation) return;
   try {
     await api.syncGameProgress({
       completed: save.completed,
@@ -208,7 +216,7 @@ async function syncProgressToServer(save: LevelDevilSave) {
       totalDeaths: save.totalDeaths,
       playSeconds: Math.floor(save.playSeconds),
     });
-    if (boardTab.value === 'campaign') {
+    if (seq === generation && boardTab.value === 'campaign') {
       void loadLeaderboard();
     }
   } catch {
@@ -219,17 +227,37 @@ async function syncProgressToServer(save: LevelDevilSave) {
 async function syncCloudProgressOnMount() {
   if (!auth.isLoggedIn || !controller) return;
   try {
+    const seq = generation;
     const cloud = await api.getGameProgress();
+    if (!controller || seq !== generation) return;
     const merged = controller.mergeCloudSave(cloud);
     if (
       merged.completed.length > cloud.completed.length ||
       merged.keys.length > cloud.keys.length ||
-      merged.totalDeaths > cloud.totalDeaths
+      merged.totalDeaths > cloud.totalDeaths || Math.floor(merged.playSeconds) > cloud.playSeconds
     ) {
-      await syncProgressToServer(merged);
+      await syncProgressToServer(merged, seq);
     }
   } catch {
     /* ignore */
+  }
+}
+
+async function importLegacy() {
+  const seq = generation;
+  if (!auth.user || !controller) return;
+  const confirmed = await confirmAction({
+    title: '导入旧存档',
+    message: `将本机未绑定的旧存档合入「${auth.user.name}」？`,
+    confirmText: '导入',
+  });
+  if (!confirmed || seq !== generation || !controller) return;
+  try {
+    const merged = controller.importLegacySave();
+    legacyAvailable.value = false;
+    await syncProgressToServer(merged, seq);
+  } catch (err) {
+    site.notify(err instanceof Error ? err.message : '导入失败', 'error');
   }
 }
 
@@ -264,11 +292,19 @@ function closeGamePeer() {
 }
 
 async function handleOnlineRoundWin(matchId: string, round: number) {
-  try {
-    await api.claimGameRoundWin({ matchId, round });
-  } catch {
-    /* ignore duplicate round claim */
+  const seq = generation;
+  const current = () => seq === generation && activeMatch.value?.matchId === matchId && activeMatch.value.round === round;
+  // A win is emitted once. Reuse the same round so a lost response cannot score twice.
+  for (const delay of [0, 500, 1100, 2000, 4000]) {
+    if (delay) await new Promise(resolve => window.setTimeout(resolve, delay));
+    if (!current()) return;
+    try {
+      if ((await api.claimGameRoundWin({ matchId, round })).accepted) return;
+    } catch {
+      // The SSE round_start or match_end event can also confirm this request.
+    }
   }
+  if (current()) site.notify('回合结算失败，请重新连接', 'error');
 }
 
 function enterOnlineMatch(match: ActiveOnlineMatch) {
@@ -301,7 +337,11 @@ function connectMatchStream() {
   const es = new EventSource('/api/game/match/stream' + (p2pEnabled.value ? '?p2p=1' : ''));
   eventSource = es;
 
+  es.addEventListener('connected', () => {
+    if (es === eventSource && matchStatus.value === 'queued') matchStatus.value = 'idle';
+  });
   es.addEventListener('match_found', (ev) => {
+    if (es !== eventSource) return;
     try {
       const data = JSON.parse((ev as MessageEvent).data) as ActiveOnlineMatch;
       enterOnlineMatch(data);
@@ -312,32 +352,45 @@ function connectMatchStream() {
   });
 
   es.addEventListener('peer_connect', (ev) => {
-    const session = JSON.parse((ev as MessageEvent).data) as GamePeerSession;
-    const match = activeMatch.value;
-    if (es !== eventSource || !p2pEnabled.value || match?.matchId !== session.matchId) return;
-    closeGamePeer();
-    gamePeer = createGamePeer(session, match.mySlot, {
-      signal: api.signalGameMatch,
-      currentRound: () => activeMatch.value?.round,
-      onState: (packet) => controller?.applyRemotePeerState(packet),
-      onTransport: (mode) => {
-        transport.value = mode;
-        if (mode === 'p2p') pendingSyncPacket = null;
-      },
-    });
+    try {
+      const session = JSON.parse((ev as MessageEvent).data) as GamePeerSession;
+      const match = activeMatch.value;
+      if (es !== eventSource || !p2pEnabled.value || match?.matchId !== session.matchId) return;
+      closeGamePeer();
+      gamePeer = createGamePeer(session, match.mySlot, {
+        signal: api.signalGameMatch,
+        currentRound: () => activeMatch.value?.round,
+        onState: (packet) => controller?.applyRemotePeerState(packet),
+        onTransport: (mode) => {
+          transport.value = mode;
+          if (mode === 'p2p') pendingSyncPacket = null;
+        },
+      });
+    } catch {
+      /* ignore malformed peer_connect event */
+    }
   });
 
   es.addEventListener('peer_signal', (ev) => {
-    if (es === eventSource) void gamePeer?.receiveSignal(JSON.parse((ev as MessageEvent).data));
+    try {
+      if (es === eventSource) void gamePeer?.receiveSignal(JSON.parse((ev as MessageEvent).data));
+    } catch {
+      /* ignore malformed peer_signal event */
+    }
   });
 
   es.addEventListener('peer_stop', (ev) => {
-    if (es === eventSource && JSON.parse((ev as MessageEvent).data).matchId === activeMatch.value?.matchId) {
-      closeGamePeer();
+    try {
+      if (es === eventSource && JSON.parse((ev as MessageEvent).data).matchId === activeMatch.value?.matchId) {
+        closeGamePeer();
+      }
+    } catch {
+      /* ignore malformed peer_stop event */
     }
   });
 
   es.addEventListener('peer_state', (ev) => {
+    if (es !== eventSource) return;
     if (transport.value === 'p2p') return;
     try {
       const peer = JSON.parse((ev as MessageEvent).data) as PeerStatePacket;
@@ -348,6 +401,7 @@ function connectMatchStream() {
   });
 
   es.addEventListener('round_start', (ev) => {
+    if (es !== eventSource) return;
     try {
       const data = JSON.parse((ev as MessageEvent).data) as {
         matchId: string;
@@ -370,6 +424,7 @@ function connectMatchStream() {
   });
 
   es.addEventListener('match_end', (ev) => {
+    if (es !== eventSource) return;
     try {
       const summary = JSON.parse((ev as MessageEvent).data) as MatchEndSummary;
       const cur = activeMatch.value;
@@ -417,15 +472,37 @@ watch(p2pEnabled, (enabled) => {
   connectMatchStream();
 });
 
+async function waitForStream() {
+  connectMatchStream();
+  const es = eventSource;
+  if (!es) throw new Error('游戏未就绪');
+  if (es.readyState === EventSource.OPEN) return;
+  await new Promise<void>((resolve, reject) => {
+    const finish = () => {
+      clearTimeout(timeout);
+      es.removeEventListener('open', finish);
+      es.removeEventListener('error', finish);
+      if (eventSource === es && es.readyState === EventSource.OPEN) resolve();
+      else reject(new Error('连接失败，请重试'));
+    };
+    const timeout = window.setTimeout(finish, 8000);
+    es.addEventListener('open', finish);
+    es.addEventListener('error', finish);
+  });
+}
+
 async function startQuickMatch() {
   if (!auth.isLoggedIn) {
     auth.openAuthModal('login');
     return;
   }
+  const seq = generation;
   matchBusy.value = true;
   try {
-    connectMatchStream();
+    await waitForStream();
+    if (seq !== generation) return;
     const res = await api.joinGameQueue();
+    if (seq !== generation) return;
     lobbyStats.value.queuedCount = res.queuedCount;
     if (res.status === 'matched' && res.match) {
       enterOnlineMatch(res.match);
@@ -434,23 +511,25 @@ async function startQuickMatch() {
       waitingRoomCode.value = '';
     }
   } catch (err) {
-    site.notify(err instanceof Error ? err.message : '加入匹配失败', 'error');
+    if (seq === generation) site.notify(err instanceof Error ? err.message : '加入匹配失败', 'error');
   } finally {
-    matchBusy.value = false;
+    if (seq === generation) matchBusy.value = false;
   }
 }
 
 async function cancelMatchmaking() {
+  const seq = generation;
   matchBusy.value = true;
   try {
     await api.cancelGameQueue();
+    if (seq !== generation || activeMatch.value) return;
     matchStatus.value = 'idle';
     waitingRoomCode.value = '';
     void loadLeaderboard();
   } catch (err) {
-    site.notify(err instanceof Error ? err.message : '取消失败', 'error');
+    if (seq === generation) site.notify(err instanceof Error ? err.message : '取消失败', 'error');
   } finally {
-    matchBusy.value = false;
+    if (seq === generation) matchBusy.value = false;
   }
 }
 
@@ -459,17 +538,20 @@ async function createFriendRoom() {
     auth.openAuthModal('login');
     return;
   }
+  const seq = generation;
   matchBusy.value = true;
   try {
-    connectMatchStream();
+    await waitForStream();
+    if (seq !== generation) return;
     const res = await api.createGameRoom();
+    if (seq !== generation) return;
     if (activeMatch.value) return;
     waitingRoomCode.value = res.code;
     matchStatus.value = 'room_waiting';
   } catch (err) {
-    site.notify(err instanceof Error ? err.message : '创建房间失败', 'error');
+    if (seq === generation) site.notify(err instanceof Error ? err.message : '创建房间失败', 'error');
   } finally {
-    matchBusy.value = false;
+    if (seq === generation) matchBusy.value = false;
   }
 }
 
@@ -480,16 +562,19 @@ async function joinFriendRoom() {
   }
   const code = joinRoomCode.value.trim().toUpperCase();
   if (!code) return;
+  const seq = generation;
   matchBusy.value = true;
   try {
-    connectMatchStream();
+    await waitForStream();
+    if (seq !== generation) return;
     const res = await api.joinGameRoom(code);
+    if (seq !== generation) return;
     joinRoomCode.value = '';
     enterOnlineMatch(res.match);
   } catch (err) {
-    site.notify(err instanceof Error ? err.message : '加入房间失败', 'error');
+    if (seq === generation) site.notify(err instanceof Error ? err.message : '加入房间失败', 'error');
   } finally {
-    matchBusy.value = false;
+    if (seq === generation) matchBusy.value = false;
   }
 }
 
@@ -512,7 +597,7 @@ async function leaveOnlineMatch() {
   } catch {
     /* ignore */
   }
-  if (activeMatch.value && activeMatch.value.matchId !== id) return;
+  if (activeMatch.value?.matchId !== id) return;
   activeMatch.value = null;
   matchStatus.value = 'idle';
   canvasRef.value?.focus({ preventScroll: true });
@@ -564,23 +649,32 @@ watch(boardTab, () => {
   void loadLeaderboard();
 });
 
-watch(
-  () => auth.isLoggedIn,
-  (loggedIn) => {
-    if (!isPluginEnabled(site.config, 'game')) return;
-    if (loggedIn) {
-      connectMatchStream();
-      void syncCloudProgressOnMount();
-    } else {
-      disconnectMatchStream();
-      if (activeMatch.value) controller?.returnToMap();
-      matchStatus.value = 'idle';
-      activeMatch.value = null;
-    }
-  }
-);
+function resetPlayer() {
+  ++generation;
+  ++boardSeq;
+  disconnectMatchStream();
+  controller?.destroy();
+  controller = null;
+  activeMatch.value = null;
+  matchStatus.value = 'idle';
+  lastMatchSummary.value = null;
+  waitingRoomCode.value = '';
+  joinRoomCode.value = '';
+  matchBusy.value = false;
+  myBoardStats.value = null;
+  legacyAvailable.value = false;
+}
 
-onMounted(async () => {
+watch(() => auth.currentUid, () => {
+  resetPlayer();
+  void loadPlayer();
+}, { flush: 'sync' });
+
+async function loadPlayer() {
+  const seq = generation;
+  const uid = auth.currentUid;
+  loadingRuntime.value = true;
+  runtimeError.value = '';
   if (!isPluginEnabled(site.config, 'game')) {
     loadingRuntime.value = false;
     return;
@@ -592,35 +686,37 @@ onMounted(async () => {
 
   try {
     const ld = await loadLevelDevilRuntime();
-    if (!canvasRef.value) return;
+    if (!canvasRef.value || seq !== generation) return;
     controller = new LevelDevilController(ld, canvasRef.value, {
       onStateChange: (s) => {
         gameState.value = s;
       },
       onProgressMilestone: (save) => {
-        void syncProgressToServer(save);
+        void syncProgressToServer(save, seq);
       },
       onOnlineStateEmit: handleOnlineStateEmit,
       onOnlineRoundWin: handleOnlineRoundWin,
-    });
+    }, uid);
+    legacyAvailable.value = Boolean(uid && controller.hasLegacySave());
     loadingRuntime.value = false;
     if (auth.isLoggedIn) {
       connectMatchStream();
       void syncCloudProgressOnMount();
     }
   } catch (err) {
+    if (seq !== generation) return;
     runtimeError.value = err instanceof Error ? err.message : '游戏加载失败';
     loadingRuntime.value = false;
   }
-});
+}
+
+onMounted(loadPlayer);
 
 onUnmounted(() => {
   if (matchStatus.value === 'queued' || matchStatus.value === 'room_waiting') {
     void api.cancelGameQueue().catch(() => {});
   }
-  disconnectMatchStream();
-  controller?.destroy();
-  controller = null;
+  resetPlayer();
 });
 </script>
 
@@ -649,6 +745,7 @@ onUnmounted(() => {
         <button type="button" class="ds-btn ds-btn--sm" @click="returnToMap">
           {{ activeMatch ? '退出对局' : '返回地图' }}
         </button>
+        <button v-if="legacyAvailable" type="button" class="ds-btn ds-btn--sm" @click="importLegacy">导入旧存档</button>
         <button type="button" class="ds-btn ds-btn--sm" @click="toggleMute">
           {{ gameState.muted ? '取消静音' : '静音' }}
         </button>

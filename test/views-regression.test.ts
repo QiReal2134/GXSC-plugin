@@ -15,6 +15,8 @@ import Messages from '@web/views/messages/MessagesView.vue';
 import { DEFAULT_CHAT_ROOM_ID } from '@shared/constants';
 import Checkin from '../web/components/CheckinHeroWidget.vue';
 import { formatRelativeTime } from '@web/utils/format';
+import TruthChallenge from '../web/views/toys/TruthChallengeView.vue';
+import QuickTransfer from '../web/views/toys/QuickTransferView.vue';
 import ChatRoom from '../web/components/ChatRoomPanel.vue';
 import ReviewQueue from '@web/views/admin/ReviewQueueView.vue';
 import Articles from '@web/views/articles/ArticlesView.vue';
@@ -40,6 +42,7 @@ async function mount(view: Component, path: string, flags: Partial<PluginFlags> 
   const router = createRouter({
     history: createMemoryHistory(),
     routes: [
+      { path: '/toys/ama/:code', component: view },
       { path: '/compose', name: 'compose', component: ComposeView },
       { path: '/post/:id', component: view === ComposeView ? { render: () => null } : view },
       { path: '/:pathMatch(.*)*', component: view },
@@ -186,9 +189,10 @@ it('retains unpreviewed media in original order and hides the immutable anonymou
   await mount(ComposeView, '/compose?edit=12');
   expect(document.body.textContent).toContain('待人工审');
   expect(document.body.textContent).not.toContain('匿名发布');
-  button('保存').click();
+  button('保存修改').click();
   await flush();
   expect(update).toHaveBeenCalledWith(expect.objectContaining({ mediaIds: ['pending', 'ready'] }));
+  expect(update.mock.calls[0]?.[0]).not.toHaveProperty('status');
 });
 
 it('remounts a clean composer and restores poll settings rather than copying the edited post', async () => {
@@ -259,6 +263,64 @@ it('loads the previous DM page with the oldest displayed tuple', async () => {
 function chatRow(n: number) {
   return { id: String(n), roomId: DEFAULT_CHAT_ROOM_ID, content: 'room-' + n, createdAt: new Date(n * 1000).toISOString() };
 }
+
+it('allows cancellation before deleting a pending question and prevents double submission', async () => {
+  const createdAt = new Date().toISOString();
+  vi.spyOn(api, 'getChallenge').mockResolvedValue({
+    challenge: { id: '1', code: 'ABC', theme: '主题', description: '', questionCount: 1,
+      answeredCount: 0, createdAt, authorId: 'me', authorName: 'Me', authorAvatarUrl: null },
+    isOwner: true, answeredQuestions: [], pendingQuestions: [{ id: 'q', content: '待回答的问题', createdAt }],
+  });
+  const remove = vi.spyOn(api, 'deleteChallengeQuestion').mockResolvedValue({ deleted: true });
+  await mount(TruthChallenge, '/toys/ama/ABC', { toys: true });
+  button('删除').click();
+  await flush();
+  expect(confirmState.message).toContain('待回答的问题');
+  resolveConfirm(false);
+  await flush();
+  expect(remove).not.toHaveBeenCalled();
+  button('删除').click();
+  button('删除').click();
+  resolveConfirm(true);
+  await flush();
+  expect(remove).toHaveBeenCalledTimes(1);
+  expect(remove).toHaveBeenCalledWith('q');
+});
+
+it('keeps replacement text and file selected while uploading another transfer', async () => {
+  let finish!: (value: Awaited<ReturnType<typeof api.uploadTransferFile>>) => void;
+  vi.spyOn(api, 'uploadTransferFile').mockImplementation(() => new Promise(resolve => { finish = resolve; }));
+  await mount(QuickTransfer, '/toys/transfer', { toys: true });
+  const file = document.querySelector<HTMLInputElement>('input[type=file]')!;
+  const select = (name: string) => {
+    Object.defineProperty(file, 'files', { configurable: true, value: [new File(['data'], name)] });
+    file.dispatchEvent(new Event('change'));
+  };
+  fill('#transfer-text', 'first');
+  select('first.txt');
+  button('生成取件码').click();
+  fill('#transfer-text', 'second');
+  select('second.txt');
+  finish({ code: '123456', hasFile: true, hasText: true, expiresAt: new Date().toISOString() });
+  await flush();
+  button('继续发送').click();
+  await flush();
+  expect(document.querySelector<HTMLTextAreaElement>('#transfer-text')?.value).toBe('second');
+  expect(document.body.textContent).toContain('second.txt');
+});
+
+it('reconciles chat replies and missed messages when returning to the foreground', async () => {
+  vi.spyOn(api, 'getChatMessages').mockResolvedValueOnce({ items: [chatRow(1),
+    { ...chatRow(2), replyPreview: { id: '1', authorName: 'A', content: 'old text' } }] })
+    .mockResolvedValue({ items: [chatRow(3)], deletedIds: ['1'] });
+  await mount(ChatRoom, '/chat');
+  expect(document.body.textContent).toContain('old text');
+  document.dispatchEvent(new Event('visibilitychange'));
+  await flush();
+  expect(document.body.textContent).not.toContain('old text');
+  expect(document.body.textContent).toContain('原消息已撤回');
+  expect(document.body.textContent).toContain('room-3');
+});
 
 it('does not let a chat send receipt advance the server cursor', async () => {
   const get = vi.spyOn(api, 'getChatMessages')
@@ -569,7 +631,12 @@ it.each([false, true])('refreshes duplicate poll submissions without reusing the
   await mount(PostDetail, '/post/12');
   button('one').click();
   await flush();
-  if (multiple) { button('投票').click(); await flush(); }
+  if (multiple) {
+    expect(button('one').getAttribute('aria-pressed')).toBe('true');
+    expect(button('two').getAttribute('aria-pressed')).toBe('false');
+    button('投票').click();
+    await flush();
+  }
   expect(read).toHaveBeenLastCalledWith('12', { fresh: true });
   expect(document.body.textContent).toContain('1 票');
 });

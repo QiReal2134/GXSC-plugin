@@ -60,6 +60,7 @@ interface ChatRowWithAuthor {
   authorSpecialTitle: string | null;
   authorIsVerified?: boolean | null;
   authorIsBanned: boolean | null;
+  authorBannedUntil?: Date | null;
 }
 
 interface ReplyPreviewInfo {
@@ -80,7 +81,7 @@ function serializeChatMessage(
   const titleInfo = resolveUserTitles({
     level: row.authorLevel ?? 1,
     role: row.authorRole ?? 'user',
-    isBanned: row.authorIsBanned ?? false,
+    isBanned: isEffectivelyBanned(row.authorIsBanned, row.authorBannedUntil),
     specialTitle: row.authorSpecialTitle ?? null,
     badge: row.authorBadge ?? null,
   });
@@ -301,6 +302,7 @@ export function createChatRoutes(deps: AppDeps) {
           authorSpecialTitle: users.specialTitle,
           authorIsVerified: users.isVerified,
           authorIsBanned: users.isBanned,
+          authorBannedUntil: users.bannedUntil,
         })
         .from(chatMessages)
         .leftJoin(users, eq(users.id, chatMessages.authorId))
@@ -536,6 +538,7 @@ export function createChatRoutes(deps: AppDeps) {
             authorSpecialTitle: users.specialTitle,
             authorIsVerified: users.isVerified,
             authorIsBanned: users.isBanned,
+            authorBannedUntil: users.bannedUntil,
           })
           .from(chatMessages)
           .leftJoin(users, eq(users.id, chatMessages.authorId))
@@ -574,33 +577,36 @@ export function createChatRoutes(deps: AppDeps) {
           });
           if (asyncMod.shouldRecall) {
             const recalledAt = new Date();
-            await db
+            const updatedRows = await db
               .update(chatMessages)
               .set({ isDeleted: true, moderationStatus: 'recalled', recalledAt })
-              .where(and(eq(chatMessages.id, id), eq(chatMessages.isDeleted, false)));
-            const stage =
-              asyncMod.llmResult && !asyncMod.llmResult.skipped
-                ? 'llm'
-                : asyncMod.aliyunTextResult && !asyncMod.aliyunTextResult.skipped
-                  ? 'aliyun_text'
-                  : 'tms';
-            await db.insert(moderationLogs).values({
-              id: randomId('mod'),
-              targetType: 'chat_message',
-              targetId: id,
-              stage,
-              decision: 'block',
-              riskTags: asyncMod.riskTags,
-              rawSnapshot: finalContent.slice(0, 500),
-              detail: {
-                tms: asyncMod.tmsResult,
-                aliyun: asyncMod.aliyunTextResult,
-                llm: asyncMod.llmResult,
-              },
-              operatorId: null,
-              createdAt: recalledAt,
-            });
-            await broadcastChatEvent(deps, room, 'recall_message', { id, roomId: room });
+              .where(and(eq(chatMessages.id, id), eq(chatMessages.isDeleted, false)))
+              .returning({ id: chatMessages.id });
+            if (updatedRows.length > 0) {
+              const stage =
+                asyncMod.llmResult && !asyncMod.llmResult.skipped
+                  ? 'llm'
+                  : asyncMod.aliyunTextResult && !asyncMod.aliyunTextResult.skipped
+                    ? 'aliyun_text'
+                    : 'tms';
+              await db.insert(moderationLogs).values({
+                id: randomId('mod'),
+                targetType: 'chat_message',
+                targetId: id,
+                stage,
+                decision: 'block',
+                riskTags: asyncMod.riskTags,
+                rawSnapshot: finalContent.slice(0, 500),
+                detail: {
+                  tms: asyncMod.tmsResult,
+                  aliyun: asyncMod.aliyunTextResult,
+                  llm: asyncMod.llmResult,
+                },
+                operatorId: null,
+                createdAt: recalledAt,
+              });
+              await broadcastChatEvent(deps, room, 'recall_message', { id, roomId: room });
+            }
           }
           if (asyncMod.shouldAlertAdmin && typeof moderation.notifyChatHighRisk === 'function') {
             await moderation.notifyChatHighRisk({

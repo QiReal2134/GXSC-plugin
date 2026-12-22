@@ -2,6 +2,7 @@
 import { computed, onMounted, ref, watch } from 'vue';
 import { RouterLink, useRoute, useRouter } from 'vue-router';
 import { api } from '@web/api/client';
+import { confirmAction } from '@web/composables/useConfirm';
 import { isPluginEnabled } from '@shared/plugins';
 import { useAuthStore } from '@web/stores/auth';
 import { useSiteStore } from '@web/stores/site';
@@ -163,7 +164,7 @@ async function submitAsk() {
 }
 
 async function submitAnswer(questionId: string) {
-  if (!challenge.value) return;
+  if (!challenge.value || replyingId.value || deletingId.value === questionId) return;
   const answer = (replyDrafts.value[questionId] || '').trim();
   if (!answer) return;
   replyingId.value = questionId;
@@ -179,14 +180,27 @@ async function submitAnswer(questionId: string) {
   }
 }
 
-async function removeQuestion(questionId: string) {
-  if (!challenge.value) return;
+const deletingId = ref<string | null>(null);
+
+async function removeQuestion(questionId: string, content: string) {
+  if (!challenge.value || deletingId.value || replyingId.value === questionId) return;
+  const code = challenge.value.code;
+  deletingId.value = questionId;
   try {
+    const ok = await confirmAction({
+      title: '删除提问',
+      message: `确认删除「${content.slice(0, 40)}${content.length > 40 ? '…' : ''}」？`,
+      confirmText: '删除',
+      danger: true,
+    });
+    if (!ok || challenge.value?.code !== code) return;
     await api.deleteChallengeQuestion(questionId);
     site.notify('已删除', 'success');
-    await loadChallenge(challenge.value.code);
+    if (challenge.value?.code === code) await loadChallenge(code);
   } catch (err) {
     site.notify(err instanceof Error ? err.message : '删除失败', 'error');
+  } finally {
+    deletingId.value = null;
   }
 }
 
@@ -355,9 +369,10 @@ onMounted(() => {
                   <button
                     type="button"
                     class="text-[0.75rem] text-[var(--ds-color-text-3)] hover:text-[var(--ds-color-danger)] shrink-0"
-                    @click="removeQuestion(pq.id)"
+                    :disabled="!!deletingId || replyingId === pq.id"
+                    @click="removeQuestion(pq.id, pq.content)"
                   >
-                    忽略
+                    删除
                   </button>
                 </div>
                 <div class="flex items-center gap-2">
@@ -373,7 +388,7 @@ onMounted(() => {
                   <button
                     type="button"
                     class="ds-btn ds-btn--primary ds-btn--sm shrink-0"
-                    :disabled="replyingId === pq.id || !(replyDrafts[pq.id] || '').trim()"
+                    :disabled="deletingId === pq.id || !!replyingId || !(replyDrafts[pq.id] || '').trim()"
                     @click="submitAnswer(pq.id)"
                   >
                     {{ replyingId === pq.id ? '发布中…' : '发布回答' }}
@@ -405,7 +420,8 @@ onMounted(() => {
                     v-if="isOwner"
                     type="button"
                     class="text-[0.75rem] text-[var(--ds-color-text-3)] hover:text-[var(--ds-color-danger)] shrink-0"
-                    @click="removeQuestion(aq.id)"
+                    :disabled="!!deletingId"
+                    @click="removeQuestion(aq.id, aq.content)"
                   >
                     删除
                   </button>
