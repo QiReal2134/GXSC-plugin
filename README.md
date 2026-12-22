@@ -4,7 +4,7 @@ GXSC-plugin 是可选的本地源码扩展，提供游戏、小工具、公共�
 
 ## 安装
 
-将本仓库与 [Cardien](https://github.com/QiReal2134/Cardien) 并排检出。v1.3.1 配套 Cardien v2.22.1。CI 通过 CARDIEN_CORE_REF 指定对应的核心提交，默认跟随 main。在 Cardien 目录执行：
+将本仓库与 [Cardien](https://github.com/QiReal2134/Cardien) 并排检出。v1.3.2 配套 Cardien v2.22.2。CI 通过 CARDIEN_CORE_REF 指定对应的核心提交，默认跟随 main。在 Cardien 目录执行：
 
 ```bash
 npm run gxsc:install -- ../GXSC-plugin
