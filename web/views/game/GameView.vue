@@ -68,6 +68,7 @@ let pendingSyncPacket: GameMatchState | null = null;
 const supportsP2P = typeof RTCPeerConnection !== 'undefined';
 const p2pEnabled = ref(supportsP2P);
 const transport = ref<GameTransport>('relay');
+const p2pRttMs = ref<number | null>(null);
 const transportLabel = { connecting: '直连中…', p2p: 'P2P 直连', relay: '服务器中继' };
 const P2P_KEY = 'cardien.game.p2p';
 try {
@@ -301,6 +302,7 @@ function closeGamePeer() {
   gamePeer = null;
   pendingPeerSession = null;
   pendingSyncPacket = null;
+  p2pRttMs.value = null;
   controller?.setOnlineRelayMode(true);
 }
 
@@ -316,12 +318,17 @@ function startPeerSession(session: GamePeerSession) {
     signal: api.signalGameMatch,
     currentRound: () => activeMatch.value?.round,
     onState: (packet) => controller?.applyRemotePeerState(packet),
+    onRtt: (rtt) => {
+      p2pRttMs.value = rtt;
+    },
     onTransport: (mode) => {
       transport.value = mode;
       controller?.setOnlineRelayMode(mode !== 'p2p');
       if (mode === 'p2p') {
         pendingSyncPacket = null;
         console.info('[game-p2p] connected', { matchId: session.matchId, sessionId: session.sessionId });
+      } else {
+        p2pRttMs.value = null;
       }
     },
     onFallback: (info) => {
@@ -813,7 +820,9 @@ onUnmounted(() => {
             P2 {{ activeMatch.p2.name }}{{ activeMatch.mySlot === 1 ? '（我）' : '' }}
           </span>
           <span class="text-[var(--ds-color-text-3)]">第 {{ activeMatch.round }} 回合 · 先满 {{ activeMatch.winScore }} 分胜</span>
-          <span class="game-pill">{{ transportLabel[transport] }}</span>
+          <span class="game-pill">
+            {{ transportLabel[transport] }}{{ transport === 'p2p' && p2pRttMs !== null ? ` · ${p2pRttMs}ms` : '' }}
+          </span>
         </div>
         <button type="button" class="ds-btn ds-btn--sm" @click="leaveOnlineMatch">
           认输退出

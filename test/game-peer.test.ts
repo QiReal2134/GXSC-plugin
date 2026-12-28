@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { createGamePeer } from '../web/views/game/gamePeer';
+import { createGamePeer, decodePeerStateBinary } from '../web/views/game/gamePeer';
 import type { GameMatchState } from '@shared/schemas/game';
 
 const session = { matchId: 'match', sessionId: 'session', stunUrls: [] };
@@ -81,10 +81,13 @@ describe('game peer transport', () => {
     channel.onopen();
     expect(onTransport).toHaveBeenLastCalledWith('p2p');
     expect(peer.send(frame)).toBe(true);
-    expect(JSON.parse(channel.send.mock.calls[0]![0])).toEqual({ ...frame, seq: 1 });
-    channel.bufferedAmount = 10000;
+    const sentBin = channel.send.mock.calls.find((c) => c[0] instanceof ArrayBuffer && c[0].byteLength === 28)?.[0] as ArrayBuffer;
+    expect(sentBin).toBeInstanceOf(ArrayBuffer);
+    expect(decodePeerStateBinary(sentBin, 'match', 0)).toEqual({ ...frame, slot: 0, seq: 1 });
+    channel.bufferedAmount = 1000;
+    const beforeDrop = channel.send.mock.calls.length;
     expect(peer.send(frame)).toBe(true);
-    expect(channel.send).toHaveBeenCalledTimes(1);
+    expect(channel.send).toHaveBeenCalledTimes(beforeDrop);
     vi.advanceTimersByTime(6100);
     expect(peer.send(frame)).toBe(false);
     expect(onTransport).toHaveBeenLastCalledWith('relay');
@@ -143,7 +146,7 @@ describe('game peer transport', () => {
     receive({ seq: 1 });
     receive({ seq: 2 });
     expect(onState).toHaveBeenCalledOnce();
-    expect(onState).toHaveBeenCalledWith({ ...frame, slot: 0 });
+    expect(onState).toHaveBeenCalledWith({ ...frame, seq: 2, slot: 0 });
     const detachedOnMessage = channel.onmessage;
     peer.close();
     expect(channel.onmessage).toBeNull();

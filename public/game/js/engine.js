@@ -1848,15 +1848,23 @@
         }
         if (this.onlineLocalSlot !== null && p.id !== this.onlineLocalSlot) {
           // Remote online player position is driven smoothly by authoritative peer snapshots
-          // in the controller, so local physics must not fight over x/y. Keep animation & triggers.
+          // in the controller, so local physics must not fight over x/y. Keep grounded/animation & triggers.
           if (p.scaleAnim) {
             p.scaleAnim.elapsed += dt;
             if (p.scaleAnim.elapsed >= p.scaleAnim.duration) p.scaleAnim = null;
           }
-          if (p.forceRunAnim || Math.abs(p.vx) > 5) p.animTime += dt * 22;
-          else p.animTime = 0;
+          const nearGround = this.isPlayerNearGround(p);
+          const absVy = Math.abs(p.vy || 0);
+          p.grounded = absVy < 12 && (nearGround || absVy < 1);
+          if (p.forceRunAnim || (p.grounded && Math.abs(p.vx) > 5)) {
+            p.animTime += dt * 22;
+          } else {
+            p.animTime = 0;
+          }
           this.checkInteractions(p);
           if (p.disguise) this.alignDisguise(p);
+          p.prevX = p.x;
+          p.prevY = p.y;
           continue;
         }
         this.updateSinglePlayer(p, inp, dt);
@@ -1899,6 +1907,28 @@
       const o = p.disguise;
       o.x = p.x + (p.w - o.w) / 2;
       o.y = p.gravityDir > 0 ? p.y + p.h - o.h : p.y;
+    }
+
+    isPlayerNearGround(p) {
+      const gDir = p.gravityDir || 1;
+      const probeY = gDir > 0 ? p.y + p.h : p.y;
+      const eps = 3;
+      const checkRect = (r) => {
+        if (p.x + p.w <= r.x + 0.5 || p.x >= r.x + r.w - 0.5) return false;
+        const surfaceY = gDir > 0 ? r.y : r.y + r.h;
+        return Math.abs(probeY - surfaceY) <= eps;
+      };
+      for (const r of this.groundRects) {
+        if (checkRect(r)) return true;
+      }
+      for (const o of this.objects) {
+        if (!o.enabled) continue;
+        if (o.collisionEffect === 'ground' || o.collisionEffect === 'oneway' ||
+            (o.collisionEffect === 'explosion_dud' && o.autoMove?.stopped)) {
+          if (checkRect(this.getObjectCollider(o))) return true;
+        }
+      }
+      return false;
     }
 
     getSolidRects() {

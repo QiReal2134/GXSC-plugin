@@ -700,6 +700,10 @@ export class LevelDevilController {
   }
 
   setOnlineRelayMode(relay: boolean): void {
+    if (this.onlineRelayMode !== relay) {
+      // Transport switch resets sequence space (HTTP relay seq vs WebRTC DataChannel seq).
+      this.remoteSeq = -1;
+    }
     this.onlineRelayMode = relay;
   }
 
@@ -717,7 +721,25 @@ export class LevelDevilController {
 
     const target = this.remoteTarget;
     const elapsedSec = Math.max(0, (performance.now() - target.receivedAt) / 1000);
-    // Extrapolate up to 140ms along last velocity to bridge HTTP RTT gaps without rubber-banding.
+    if (!this.onlineRelayMode) {
+      // Direct P2P sends at 60Hz over unordered UDP: avoid artificial low-pass lag.
+      // Only apply tiny dead-reckoning (<= 24ms) if a single frame is delayed.
+      const predSec = Math.min(elapsedSec, 0.024);
+      p.x = target.x + target.vx * predSec;
+      p.y = target.y + target.vy * predSec;
+      p.facing = target.facing;
+      if (elapsedSec > 0.12) {
+        p.vx *= Math.max(0, 1 - 18 * rawDt);
+        if (Math.abs(p.vx) < 2) p.vx = 0;
+        p.vy = 0;
+      } else {
+        p.vx = target.vx;
+        p.vy = target.vy;
+      }
+      return;
+    }
+
+    // HTTP relay extrapolates up to 140ms to bridge RTT gaps without rubber-banding.
     const predSec = Math.min(elapsedSec, 0.14);
     const tx = target.x + target.vx * predSec;
     const ty = target.y + target.vy * predSec;
@@ -823,7 +845,8 @@ export class LevelDevilController {
     };
     const dx = peer.x - p.x;
     const dy = peer.y - p.y;
-    if (dx * dx + dy * dy > 72 * 72) {
+    // Direct P2P snaps immediately on packet arrival (no waiting for next rAF or low-pass lag).
+    if (!this.onlineRelayMode || dx * dx + dy * dy > 72 * 72) {
       p.x = peer.x;
       p.y = peer.y;
     }
@@ -843,8 +866,9 @@ export class LevelDevilController {
       return;
     }
     const now = performance.now();
-    // Relay caps at 12.5 Hz (25 req/s for two same-IP peers, safely under the 30/s IP window).
-    const minIntervalMs = this.onlineRelayMode ? 80 : 50;
+    // P2P emits every rendered frame (0ms throttle, ~60Hz over 28B UDP);
+    // HTTP relay caps at 12.5Hz (25 req/s for two same-IP peers < 30/s IP window).
+    const minIntervalMs = this.onlineRelayMode ? 80 : 0;
     if (!force && now - this.lastSyncSentAt < minIntervalMs) return;
     const me = this.engine.players[this.onlineSession.mySlot];
     if (!me) return;

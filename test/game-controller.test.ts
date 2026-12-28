@@ -210,7 +210,7 @@ it('releases local countdown on active peer state, smooths remote movement, drop
     matchId: 'm2', round: 1, slot: 0, seq: 9, x: 80, y: 144, vx: -60, vy: 0, facing: -1,
     dead: false, respawnDelay: 0, inputs: { left: true, right: false, jump: false, down: false },
   });
-  // Step frames to let exponential smoothing pull P1 toward target x=140.
+  // Step frames to let exponential smoothing pull P1 toward target x=140 and drive run animation.
   let t = performance.now();
   for (let i = 0; i < 6; i += 1) {
     t += 16;
@@ -218,16 +218,28 @@ it('releases local countdown on active peer state, smooths remote movement, drop
     if (cb) cb(t);
   }
   expect(eng.players[0]!.x).toBeGreaterThan(115);
+  expect((eng.players[0] as unknown as { grounded: boolean }).grounded).toBe(true);
+  expect((eng.players[0] as unknown as { animTime: number }).animTime).toBeGreaterThan(0);
+
+  // When airborne (non-zero vy), remote player must switch out of grounded run animation.
+  ctrl.applyRemotePeerState({
+    matchId: 'm2', round: 1, slot: 0, seq: 11, x: 142, y: 120, vx: 60, vy: -120, facing: 1,
+    dead: false, respawnDelay: 0, inputs: { left: false, right: true, jump: true, down: false },
+  });
+  // Advance past one FIXED_DT (1/60s = 16.67ms) regardless of accumulator phase.
+  t += 20;
+  (frameCb as ((now: number) => void) | undefined)?.(t);
+  expect((eng.players[0] as unknown as { grounded: boolean }).grounded).toBe(false);
 
   ctrl.applyRemotePeerState({
-    matchId: 'm2', round: 1, slot: 0, seq: 11, x: 140, y: 144, vx: 0, vy: 0, facing: 1,
+    matchId: 'm2', round: 1, slot: 0, seq: 12, x: 140, y: 144, vx: 0, vy: 0, facing: 1,
     dead: true, respawnDelay: 0.25, inputs: { left: false, right: false, jump: false, down: false },
   });
   expect(eng.players[0]!.dead).toBe(true);
   expect(eng.players[0]!.enabled).toBe(false);
 
   ctrl.applyRemotePeerState({
-    matchId: 'm2', round: 1, slot: 0, seq: 12, x: 99, y: 144, vx: 0, vy: 0, facing: 1,
+    matchId: 'm2', round: 1, slot: 0, seq: 13, x: 99, y: 144, vx: 0, vy: 0, facing: 1,
     dead: false, respawnDelay: 0, inputs: { left: false, right: false, jump: false, down: false },
   });
   expect(eng.players[0]!.dead).toBe(false);
