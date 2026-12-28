@@ -143,6 +143,9 @@
       this.levelDef = null;
       this.levelIndex = 0;
       this.twoPlayer = false; // true = Chapter 0 Versus Race Mode!
+      this.onlineLocalSlot = null; // 0 | 1 in online versus; null in local/1P
+      this.rngSeed = null;
+      this.rngState = 0;
 
       this.players = [];
       this.player = null;
@@ -194,6 +197,32 @@
 
     setTwoPlayer(enabled) {
       this.twoPlayer = !!enabled;
+    }
+
+    setOnlineConfig(cfg = {}) {
+      this.onlineLocalSlot = cfg.localSlot === 0 || cfg.localSlot === 1 ? cfg.localSlot : null;
+      if (typeof cfg.seed === 'number' && Number.isFinite(cfg.seed)) {
+        this.rngSeed = cfg.seed >>> 0;
+        this.rngState = this.rngSeed;
+      } else {
+        this.rngSeed = null;
+        this.rngState = 0;
+      }
+    }
+
+    clearOnlineConfig() {
+      this.onlineLocalSlot = null;
+      this.rngSeed = null;
+      this.rngState = 0;
+    }
+
+    nextRandom() {
+      if (this.rngSeed === null) return Math.random();
+      // Mulberry32 deterministic PRNG shared across online peers for synced trap selection.
+      let t = (this.rngState = (this.rngState + 0x6d2b79f5) >>> 0);
+      t = Math.imul(t ^ (t >>> 15), t | 1);
+      t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
     }
 
     loadLevel(levelDef, levelIndex, resetDeathCount = false) {
@@ -319,6 +348,9 @@
       const def = this.levelDef;
       if (!def) return;
 
+      if (this.rngSeed !== null) {
+        this.rngState = this.rngSeed >>> 0;
+      }
       this.elapsed = 0;
       this.delayedActions = [];
       this.rhythmTimers = [];
@@ -924,7 +956,7 @@
         } else if (eff.type === 'OBJ-EFFECT_RANDOM_SELECTOR') {
           const trigIds = parseNumbers(val.triggers_to_activate);
           if (trigIds.length > 0) {
-            const chosen = trigIds[Math.floor(Math.random() * trigIds.length)];
+            const chosen = trigIds[Math.floor(this.nextRandom() * trigIds.length)];
             this.fireTriggerById(chosen, activatorPlayer, false);
           }
         } else if (eff.type === 'OBJ-EFFECT_PLAYER_VANISH') {
@@ -1212,6 +1244,8 @@
 
     killPlayer(p) {
       if (p.dead || this.roundEnded) return;
+      // In online versus, the remote player's death/respawn is authoritative from peer snapshots.
+      if (this.onlineLocalSlot !== null && p.id !== this.onlineLocalSlot) return;
       p.dead = true;
       p.enabled = false;
       p.vx = 0;
@@ -1238,6 +1272,9 @@
 
     winLevel(door, p) {
       if (this.roundEnded) return;
+      // In online versus, only the local player reaching the door ends the local simulation;
+      // remote victories arrive authoritatively via server round_start / match_end.
+      if (this.onlineLocalSlot !== null && p.id !== this.onlineLocalSlot) return;
       this.roundEnded = true;
       p.won = true;
       p.enabled = false;
@@ -1727,7 +1764,8 @@
       // Update players (including individual Versus respawn!)
       for (const p of this.players) {
         if (p.dead) {
-          if (this.twoPlayer && p.respawnDelay > 0) {
+          const isRemoteOnline = this.onlineLocalSlot !== null && p.id !== this.onlineLocalSlot;
+          if (!isRemoteOnline && this.twoPlayer && p.respawnDelay > 0) {
             p.respawnDelay -= dt;
             if (p.respawnDelay <= 0) {
               p.dead = false;
@@ -1819,7 +1857,10 @@
           this.camX += this.camAutoScrollX * dt;
           this.camY += this.camAutoScrollY * dt;
         } else {
-          let target = this.player;
+          let target =
+            this.onlineLocalSlot !== null && this.players[this.onlineLocalSlot]
+              ? this.players[this.onlineLocalSlot]
+              : this.player;
           if (this.camFollowTarget !== null) {
             const obj = this.findObjectByRef(this.camFollowTarget);
             if (obj) target = obj;

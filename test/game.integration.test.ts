@@ -497,3 +497,31 @@ it('holds players during settlement and restores the round after a failed score 
   expect(scores).toEqual([5, 5]);
   expect(matches.getLobbyCounts().activeMatches).toBe(0);
 });
+
+it('delivers identical deterministic round seeds to both players across match_found and round_start', async () => {
+  const matches = new GameMatchmaker([], { minRoundDurationMs: 0 });
+  const events: Record<string, Array<{ event: string; data: Record<string, unknown> }>> = { a: [], b: [] };
+  const a = { userId: 'a', name: 'A', avatarUrl: null, rating: 1000 };
+  const b = { ...a, userId: 'b', name: 'B' };
+  const finish: OnMatchFinishFn = async (_m, slot) => computeEloUpdate(1000, 1000, slot);
+  for (const player of [a, b]) {
+    matches.registerStream(player.userId, (event, data) => {
+      events[player.userId]!.push({ event, data: data as Record<string, unknown> });
+    }, finish);
+  }
+  matches.enqueue(a);
+  const joined = matches.enqueue(b).match!;
+  const foundA = events.a!.find((e) => e.event === 'match_found')!.data;
+  const foundB = events.b!.find((e) => e.event === 'match_found')!.data;
+  expect(foundA.mySlot).toBe(0);
+  expect(foundB.mySlot).toBe(1);
+  expect(typeof foundA.seed).toBe('number');
+  expect(foundA.seed).toBe(foundB.seed);
+
+  await matches.claimRoundWin('b', joined.matchId, 1, finish);
+  const r2A = events.a!.find((e) => e.event === 'round_start')!.data;
+  const r2B = events.b!.find((e) => e.event === 'round_start')!.data;
+  expect(typeof r2A.seed).toBe('number');
+  expect(r2A.seed).toBe(r2B.seed);
+  expect(r2A.levelIdx).toBe(r2B.levelIdx);
+});

@@ -28,6 +28,7 @@ export interface ActiveMatch {
   scores: { p1: number; p2: number };
   round: number;
   levelIdx: number;
+  roundSeed: number;
   deck: number[];
   status: 'active' | 'settling' | 'finished';
   createdAt: number;
@@ -91,6 +92,10 @@ function buildShuffledDeck(): number[] {
     deck[j] = tmp;
   }
   return deck;
+}
+
+function generateRoundSeed(): number {
+  return Math.floor(Math.random() * 0x100000000) >>> 0;
 }
 
 function drawNextLevel(deck: number[]): number {
@@ -196,6 +201,7 @@ export class GameMatchmaker {
       scores: { ...match.scores },
       round: match.round,
       levelIdx: match.levelIdx,
+      seed: match.roundSeed,
       winScore: GAME_VERSUS_WIN_SCORE,
     };
   }
@@ -355,6 +361,7 @@ export class GameMatchmaker {
       scores: { p1: 0, p2: 0 },
       round: 1,
       levelIdx,
+      roundSeed: generateRoundSeed(),
       deck,
       status: 'active',
       createdAt: now,
@@ -518,10 +525,12 @@ export class GameMatchmaker {
     match.round += 1;
     match.roundStartedAt = nowMs;
     match.levelIdx = drawNextLevel(match.deck);
+    match.roundSeed = generateRoundSeed();
     const nextRoundPayload = {
       matchId: match.id,
       round: match.round,
       levelIdx: match.levelIdx,
+      seed: match.roundSeed,
       scores: { ...match.scores },
       lastWinnerSlot: winnerSlot,
     };

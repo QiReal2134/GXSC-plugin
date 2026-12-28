@@ -981,6 +981,21 @@
         } else if (p.alpha > 0) {
           this.drawPlayer(ctx, p);
         }
+        if (engine.twoPlayer && !engine.isPodium && p.alpha > 0) {
+          const isOnline = engine.onlineLocalSlot === 0 || engine.onlineLocalSlot === 1;
+          const isSelf = isOnline && p.id === engine.onlineLocalSlot;
+          const label = p.id === 0 ? 'P1' : 'P2';
+          const lx = Math.round(p.x + p.w * 0.5);
+          const ly = Math.round(p.y - (isSelf ? 15 : 10));
+          drawPixelText(ctx, label, lx, ly, 1, isSelf ? '#fcf965' : '#ffffff', 'center', '#2c0500');
+          if (isSelf) {
+            ctx.fillStyle = '#2c0500';
+            ctx.fillRect(lx - 3, ly + 8, 6, 2);
+            ctx.fillStyle = '#fcf965';
+            ctx.fillRect(lx - 2, ly + 7, 4, 2);
+            ctx.fillRect(lx - 1, ly + 9, 2, 1);
+          }
+        }
       }
 
       // Particles
@@ -1007,7 +1022,12 @@
         const labels = ['3', '2', '1', 'GO!'];
         const txt = labels[Math.min(3, engine.countdownStep)] || 'GO!';
         drawPixelText(ctx, txt, LD.WIDTH / 2, 128, 7, '#fcf965', 'center', '#2c0500');
-        if (versusScore && versusScore.p1 === 0 && versusScore.p2 === 0) {
+        const isOnline = engine.onlineLocalSlot === 0 || engine.onlineLocalSlot === 1;
+        if (isOnline) {
+          const myLabel = engine.onlineLocalSlot === 0 ? 'YOU: P1' : 'YOU: P2';
+          drawPixelText(ctx, myLabel, LD.WIDTH / 2, 232, 2, '#fcf965', 'center', '#2c0500');
+          drawPixelText(ctx, 'WASD / ARROWS', LD.WIDTH / 2, 256, 1.5, '#fcf965', 'center', '#2c0500');
+        } else if (versusScore && versusScore.p1 === 0 && versusScore.p2 === 0) {
           drawPixelText(ctx, 'P1: WASD', 110, 260, 2, '#fcf965', 'center', '#2c0500');
           drawPixelText(ctx, 'P2: ARROWS', LD.WIDTH - 110, 260, 2, '#fcf965', 'center', '#2c0500');
         }

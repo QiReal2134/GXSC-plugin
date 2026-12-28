@@ -32,6 +32,7 @@ interface ActiveOnlineMatch {
   scores: { p1: number; p2: number };
   round: number;
   levelIdx: number;
+  seed?: number;
   winScore: number;
 }
 
@@ -328,6 +329,7 @@ function enterOnlineMatch(match: ActiveOnlineMatch) {
     mySlot: match.mySlot,
     round: match.round,
     levelIdx: match.levelIdx,
+    seed: match.seed,
     scores: match.scores,
   });
 }
@@ -363,7 +365,13 @@ function connectMatchStream() {
         onState: (packet) => controller?.applyRemotePeerState(packet),
         onTransport: (mode) => {
           transport.value = mode;
-          if (mode === 'p2p') pendingSyncPacket = null;
+          if (mode === 'p2p') {
+            pendingSyncPacket = null;
+            console.info('[game-p2p] connected', { matchId: session.matchId, sessionId: session.sessionId });
+          }
+        },
+        onFallback: (info) => {
+          console.warn('[game-p2p] fallback to relay', { matchId: session.matchId, sessionId: session.sessionId, ...info });
         },
       });
     } catch {
@@ -407,6 +415,7 @@ function connectMatchStream() {
         matchId: string;
         round: number;
         levelIdx: number;
+        seed?: number;
         scores: { p1: number; p2: number };
       };
       if (activeMatch.value?.matchId !== data.matchId || data.round <= activeMatch.value.round) return;
@@ -415,9 +424,10 @@ function connectMatchStream() {
         ...activeMatch.value,
         round: data.round,
         levelIdx: data.levelIdx,
+        seed: data.seed,
         scores: data.scores,
       };
-      controller?.advanceOnlineRound(data.round, data.levelIdx, data.scores);
+      controller?.advanceOnlineRound(data.round, data.levelIdx, data.scores, data.seed);
     } catch {
       /* ignore */
     }

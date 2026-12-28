@@ -19,6 +19,7 @@ export interface OnlineMatchSession {
   mySlot: 0 | 1;
   round: number;
   levelIdx: number;
+  seed?: number;
   scores: { p1: number; p2: number };
 }
 
@@ -100,10 +101,15 @@ interface LevelDevilGlobal {
     paused: boolean;
     winDoor: unknown;
     awaitingRetry: boolean;
+    countdownActive?: boolean;
+    countdownStep?: number;
+    countdownTimer?: number;
     savedKeys: Set<string>;
     player?: { soko?: boolean };
     players: Array<{
       id: number;
+      initX?: number;
+      initY?: number;
       x: number;
       y: number;
       vx: number;
@@ -113,8 +119,12 @@ interface LevelDevilGlobal {
       respawnDelay: number;
       spawnTimer: number;
       enabled: boolean;
+      warpAnim?: unknown;
     }>;
     setTwoPlayer: (enabled: boolean) => void;
+    setOnlineConfig?: (cfg: { localSlot: 0 | 1 | null; seed?: number | null }) => void;
+    clearOnlineConfig?: () => void;
+    spawnParticles?: (x: number, y: number, count: number, color: string, speed?: number, bounce?: boolean) => void;
     loadLevel: (def: unknown, idx: number, playSfx: boolean) => void;
     resetRun: () => void;
     setInputState: (action: string, pressed: boolean, playerIdx?: number) => void;
@@ -281,6 +291,8 @@ export class LevelDevilController {
   };
 
   private onlineSession: OnlineMatchSession | null = null;
+  private onlineRoundLoaded = 0;
+  private onlineOpSeq = 0;
   private onlineWinReportedRound = 0;
   private lastSyncSentAt = 0;
   private localInputs = { left: false, right: false, jump: false, down: false };
@@ -498,8 +510,11 @@ export class LevelDevilController {
     this.callbacks.onStateChange?.(snap);
   }
 
-  private runCurtainTransition(onMidpoint: () => void): void {
-    if (this.curtain.phase === 'closing') return;
+  private runCurtainTransition(onMidpoint: () => void, forceReplace = false): void {
+    if (this.curtain.phase === 'closing') {
+      if (forceReplace) this.curtain.onMidpoint = onMidpoint;
+      return;
+    }
     this.curtain.phase = 'closing';
     this.curtain.elapsed = 0;
     this.curtain.onMidpoint = onMidpoint;
@@ -561,7 +576,10 @@ export class LevelDevilController {
 
   async startLocalVersus(): Promise<void> {
     if (!(await this.readyVersus()) || this.destroyed) return;
+    this.onlineOpSeq += 1;
     this.onlineSession = null;
+    this.onlineRoundLoaded = 0;
+    this.engine.clearOnlineConfig?.();
     this.uiState.quickPlay = false;
     this.uiState.twoPlayer = true;
     this.uiState.versusScore = { p1: 0, p2: 0 };
@@ -582,18 +600,17 @@ export class LevelDevilController {
     this.emitState(true);
   }
 
-  async startOnlineMatch(session: OnlineMatchSession): Promise<void> {
-    if (!(await this.readyVersus()) || this.destroyed) return;
-    this.onlineSession = { ...session, scores: { ...session.scores } };
-    this.onlineWinReportedRound = 0;
-    this.uiState.quickPlay = false;
-    this.uiState.twoPlayer = true;
-    this.uiState.versusScore = { ...session.scores };
-    this.ld.sfx.ensureContext();
+  private loadOnlineRoundLevel(session: OnlineMatchSession): void {
+    if (!this.raceLevels.length || this.destroyed) return;
     const safeIdx = Math.abs(session.levelIdx) % this.raceLevels.length;
     this.engine.setTwoPlayer(true);
+    this.engine.setOnlineConfig?.({
+      localSlot: session.mySlot,
+      seed: session.seed ?? null,
+    });
     this.engine.loadLevel(this.raceLevels[safeIdx], safeIdx, true);
     this.clearInputs();
+    this.onlineRoundLoaded = session.round;
     this.uiState.screen = 'playing';
     this.uiState.paused = false;
     this.engine.paused = false;
@@ -601,30 +618,59 @@ export class LevelDevilController {
     this.emitState(true);
   }
 
-  advanceOnlineRound(round: number, levelIdx: number, scores: { p1: number; p2: number }): void {
-    if (!this.onlineSession || !this.raceLevels.length) return;
+  async startOnlineMatch(session: OnlineMatchSession): Promise<void> {
+    const seq = ++this.onlineOpSeq;
+    // Register online identity immediately so inputs/round events during async level load
+    // never fall back to local slot 0 or get dropped.
+    this.onlineSession = { ...session, scores: { ...session.scores } };
+    this.onlineRoundLoaded = 0;
+    this.onlineWinReportedRound = 0;
+    this.uiState.quickPlay = false;
+    this.uiState.twoPlayer = true;
+    this.uiState.versusScore = { ...session.scores };
+    this.engine.setOnlineConfig?.({ localSlot: session.mySlot, seed: session.seed ?? null });
+    this.clearInputs();
+
+    if (!(await this.readyVersus()) || this.destroyed) return;
+    if (seq !== this.onlineOpSeq || !this.onlineSession) return;
+
+    this.ld.sfx.ensureContext();
+    this.loadOnlineRoundLevel(this.onlineSession);
+  }
+
+  advanceOnlineRound(
+    round: number,
+    levelIdx: number,
+    scores: { p1: number; p2: number },
+    seed?: number
+  ): void {
+    if (!this.onlineSession) return;
     this.onlineSession.round = round;
     this.onlineSession.levelIdx = levelIdx;
     this.onlineSession.scores = { ...scores };
+    if (seed !== undefined) this.onlineSession.seed = seed;
     this.uiState.versusScore = { ...scores };
     this.onlineWinReportedRound = 0;
+    // Block state emit/apply until the new round's level is actually loaded.
+    this.onlineRoundLoaded = 0;
+    this.clearInputs();
+    if (!this.raceLevels.length) return;
 
-    const safeIdx = Math.abs(levelIdx) % this.raceLevels.length;
+    const matchId = this.onlineSession.matchId;
     this.runCurtainTransition(() => {
-      this.engine.setTwoPlayer(true);
-      this.engine.loadLevel(this.raceLevels[safeIdx], safeIdx, true);
-      this.clearInputs();
-      this.uiState.screen = 'playing';
-      this.uiState.paused = false;
-      this.engine.paused = false;
-      this.ld.sfx.playMusic('gameplay2');
-      this.emitState(true);
-    });
+      if (!this.onlineSession || this.onlineSession.matchId !== matchId || this.onlineSession.round !== round) {
+        return;
+      }
+      this.loadOnlineRoundLevel(this.onlineSession);
+    }, true);
   }
 
   finishOnlineMatch(winnerSlot: 0 | 1, scores: { p1: number; p2: number }): void {
+    this.onlineOpSeq += 1;
     this.uiState.versusScore = { ...scores };
     this.onlineSession = null;
+    this.onlineRoundLoaded = 0;
+    this.engine.clearOnlineConfig?.();
     this.runCurtainTransition(() => {
       this.clearInputs();
       const podium = this.podiums[winnerSlot] ?? this.podiums[0];
@@ -637,22 +683,64 @@ export class LevelDevilController {
       this.engine.paused = false;
       this.ld.sfx.playMusic('theme');
       this.emitState(true);
-    });
+    }, true);
   }
 
   applyRemotePeerState(peer: PeerStatePacket): void {
-    if (!this.onlineSession) return;
+    if (!this.onlineSession || this.onlineRoundLoaded !== this.onlineSession.round) return;
     if (peer.matchId !== this.onlineSession.matchId || peer.round !== this.onlineSession.round) return;
     const remoteSlot = this.onlineSession.mySlot === 0 ? 1 : 0;
     if (peer.slot !== remoteSlot) return;
+
+    const p = this.engine.players[remoteSlot];
+    if (!p) return;
+
+    // If the opponent is already moving while our local countdown is still running
+    // (due to faster asset loading), release countdown immediately so both peers start together.
+    const movedFromSpawn =
+      p.initX !== undefined &&
+      p.initY !== undefined &&
+      Math.hypot(peer.x - p.initX, peer.y - p.initY) > 1.5;
+    const hasActiveInput =
+      peer.inputs.left || peer.inputs.right || peer.inputs.jump || peer.inputs.down;
+    if (this.engine.countdownActive && (movedFromSpawn || hasActiveInput || peer.dead)) {
+      this.engine.countdownActive = false;
+      this.engine.countdownStep = 3;
+      this.engine.countdownTimer = 0.25;
+      for (const pl of this.engine.players) {
+        pl.spawnTimer = 0;
+        pl.enabled = !pl.dead;
+      }
+    }
 
     this.engine.setInputState('left', peer.inputs.left, remoteSlot);
     this.engine.setInputState('right', peer.inputs.right, remoteSlot);
     this.engine.setInputState('jump', peer.inputs.jump, remoteSlot);
     this.engine.setInputState('down', peer.inputs.down, remoteSlot);
 
-    const p = this.engine.players[remoteSlot];
-    if (!p) return;
+    if (peer.dead && !p.dead) {
+      p.dead = true;
+      p.enabled = false;
+      p.spawnTimer = 0;
+      p.vx = 0;
+      p.vy = 0;
+      p.respawnDelay = peer.respawnDelay;
+      this.engine.spawnParticles?.(p.x + 5, p.y + 5, 8, remoteSlot === 0 ? '#953e3c' : '#563a2b', 150, true);
+      return;
+    }
+    if (!peer.dead && p.dead) {
+      p.dead = false;
+      p.respawnDelay = 0;
+      p.spawnTimer = 0;
+      p.enabled = true;
+      p.warpAnim = null;
+      p.x = peer.x;
+      p.y = peer.y;
+      p.vx = peer.vx;
+      p.vy = peer.vy;
+      p.facing = peer.facing;
+      return;
+    }
 
     const dx = peer.x - p.x;
     const dy = peer.y - p.y;
@@ -667,21 +755,18 @@ export class LevelDevilController {
     p.vx = peer.vx;
     p.vy = peer.vy;
     p.facing = peer.facing;
-    if (peer.dead && !p.dead) {
-      p.dead = true;
-      p.respawnDelay = peer.respawnDelay;
-    } else if (!peer.dead && p.dead) {
-      p.dead = false;
-      p.respawnDelay = 0;
-      p.spawnTimer = 0;
-      p.enabled = true;
-      p.x = peer.x;
-      p.y = peer.y;
-    }
   }
 
   private emitLocalOnlineState(force = false): void {
-    if (!this.onlineSession || this.uiState.screen !== 'playing') return;
+    if (
+      !this.onlineSession ||
+      this.uiState.screen !== 'playing' ||
+      this.onlineRoundLoaded !== this.onlineSession.round ||
+      this.curtain.phase === 'closing' ||
+      this.loadingLevel
+    ) {
+      return;
+    }
     const now = performance.now();
     if (!force && now - this.lastSyncSentAt < 50) return;
     const me = this.engine.players[this.onlineSession.mySlot];
@@ -795,7 +880,10 @@ export class LevelDevilController {
 
   returnToMap(): void {
     this.clearInputs();
+    this.onlineOpSeq += 1;
     this.onlineSession = null;
+    this.onlineRoundLoaded = 0;
+    this.engine.clearOnlineConfig?.();
     this.uiState.paused = false;
     this.uiState.screen = 'map';
     this.uiState.twoPlayer = false;
@@ -836,7 +924,10 @@ export class LevelDevilController {
     const levelDef = this.ld.LEVELS[clamped];
     if (!levelDef || this.destroyed) return;
 
+    this.onlineOpSeq += 1;
     this.onlineSession = null;
+    this.onlineRoundLoaded = 0;
+    this.engine.clearOnlineConfig?.();
     this.uiState.quickPlay = quickPlay;
     this.engine.savedKeys = new Set(this.save.keys);
     this.uiState.twoPlayer = false;
