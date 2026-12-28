@@ -1846,6 +1846,19 @@
           this.resolvePlayerSolidOverlap(p);
           if (t >= 1) p.scaleAnim = null;
         }
+        if (this.onlineLocalSlot !== null && p.id !== this.onlineLocalSlot) {
+          // Remote online player position is driven smoothly by authoritative peer snapshots
+          // in the controller, so local physics must not fight over x/y. Keep animation & triggers.
+          if (p.scaleAnim) {
+            p.scaleAnim.elapsed += dt;
+            if (p.scaleAnim.elapsed >= p.scaleAnim.duration) p.scaleAnim = null;
+          }
+          if (p.forceRunAnim || Math.abs(p.vx) > 5) p.animTime += dt * 22;
+          else p.animTime = 0;
+          this.checkInteractions(p);
+          if (p.disguise) this.alignDisguise(p);
+          continue;
+        }
         this.updateSinglePlayer(p, inp, dt);
         if (p.disguise) this.alignDisguise(p);
         if (this.roundEnded) break;

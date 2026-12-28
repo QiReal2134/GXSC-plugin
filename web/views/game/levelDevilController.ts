@@ -23,7 +23,7 @@ export interface OnlineMatchSession {
   scores: { p1: number; p2: number };
 }
 
-export type PeerStatePacket = GameMatchState & { slot: 0 | 1 };
+export type PeerStatePacket = GameMatchState & { slot: 0 | 1; seq?: number };
 
 export interface ControllerStateSnapshot {
   screen: 'start' | 'map' | 'playing' | 'victory' | 'versus_victory';
@@ -295,6 +295,16 @@ export class LevelDevilController {
   private onlineOpSeq = 0;
   private onlineWinReportedRound = 0;
   private lastSyncSentAt = 0;
+  private onlineRelayMode = false;
+  private remoteSeq = -1;
+  private remoteTarget: {
+    x: number;
+    y: number;
+    vx: number;
+    vy: number;
+    facing: 1 | -1;
+    receivedAt: number;
+  } | null = null;
   private localInputs = { left: false, right: false, jump: false, down: false };
 
   private curtain = {
@@ -579,6 +589,7 @@ export class LevelDevilController {
     this.onlineOpSeq += 1;
     this.onlineSession = null;
     this.onlineRoundLoaded = 0;
+    this.resetRemoteSmoothing();
     this.engine.clearOnlineConfig?.();
     this.uiState.quickPlay = false;
     this.uiState.twoPlayer = true;
@@ -610,6 +621,7 @@ export class LevelDevilController {
     });
     this.engine.loadLevel(this.raceLevels[safeIdx], safeIdx, true);
     this.clearInputs();
+    this.resetRemoteSmoothing();
     this.onlineRoundLoaded = session.round;
     this.uiState.screen = 'playing';
     this.uiState.paused = false;
@@ -670,6 +682,7 @@ export class LevelDevilController {
     this.uiState.versusScore = { ...scores };
     this.onlineSession = null;
     this.onlineRoundLoaded = 0;
+    this.resetRemoteSmoothing();
     this.engine.clearOnlineConfig?.();
     this.runCurtainTransition(() => {
       this.clearInputs();
@@ -686,11 +699,59 @@ export class LevelDevilController {
     }, true);
   }
 
+  setOnlineRelayMode(relay: boolean): void {
+    this.onlineRelayMode = relay;
+  }
+
+  private resetRemoteSmoothing(): void {
+    this.remoteTarget = null;
+    this.remoteSeq = -1;
+  }
+
+  private stepRemotePlayerSmoothing(rawDt: number): void {
+    if (!this.onlineSession || !this.remoteTarget) return;
+    if (this.onlineRoundLoaded !== this.onlineSession.round) return;
+    const remoteSlot = this.onlineSession.mySlot === 0 ? 1 : 0;
+    const p = this.engine.players[remoteSlot];
+    if (!p || p.dead) return;
+
+    const target = this.remoteTarget;
+    const elapsedSec = Math.max(0, (performance.now() - target.receivedAt) / 1000);
+    // Extrapolate up to 140ms along last velocity to bridge HTTP RTT gaps without rubber-banding.
+    const predSec = Math.min(elapsedSec, 0.14);
+    const tx = target.x + target.vx * predSec;
+    const ty = target.y + target.vy * predSec;
+    const dx = tx - p.x;
+    const dy = ty - p.y;
+    const distSq = dx * dx + dy * dy;
+    if (distSq > 72 * 72) {
+      p.x = tx;
+      p.y = ty;
+    } else {
+      const alpha = 1 - Math.exp(-16 * rawDt);
+      p.x += dx * alpha;
+      p.y += dy * alpha;
+    }
+    p.facing = target.facing;
+    if (elapsedSec > 0.18) {
+      p.vx *= Math.max(0, 1 - 12 * rawDt);
+      if (Math.abs(p.vx) < 2) p.vx = 0;
+      p.vy = 0;
+    } else {
+      p.vx = target.vx;
+      p.vy = target.vy;
+    }
+  }
+
   applyRemotePeerState(peer: PeerStatePacket): void {
     if (!this.onlineSession || this.onlineRoundLoaded !== this.onlineSession.round) return;
     if (peer.matchId !== this.onlineSession.matchId || peer.round !== this.onlineSession.round) return;
     const remoteSlot = this.onlineSession.mySlot === 0 ? 1 : 0;
     if (peer.slot !== remoteSlot) return;
+    if (typeof peer.seq === 'number') {
+      if (peer.seq <= this.remoteSeq) return;
+      this.remoteSeq = peer.seq;
+    }
 
     const p = this.engine.players[remoteSlot];
     if (!p) return;
@@ -719,6 +780,7 @@ export class LevelDevilController {
     this.engine.setInputState('down', peer.inputs.down, remoteSlot);
 
     if (peer.dead && !p.dead) {
+      this.remoteTarget = null;
       p.dead = true;
       p.enabled = false;
       p.spawnTimer = 0;
@@ -739,18 +801,31 @@ export class LevelDevilController {
       p.vx = peer.vx;
       p.vy = peer.vy;
       p.facing = peer.facing;
+      this.remoteTarget = {
+        x: peer.x,
+        y: peer.y,
+        vx: peer.vx,
+        vy: peer.vy,
+        facing: peer.facing,
+        receivedAt: performance.now(),
+      };
       return;
     }
+    if (peer.dead) return;
 
+    this.remoteTarget = {
+      x: peer.x,
+      y: peer.y,
+      vx: peer.vx,
+      vy: peer.vy,
+      facing: peer.facing,
+      receivedAt: performance.now(),
+    };
     const dx = peer.x - p.x;
     const dy = peer.y - p.y;
-    const distSq = dx * dx + dy * dy;
-    if (distSq > 400) {
+    if (dx * dx + dy * dy > 72 * 72) {
       p.x = peer.x;
       p.y = peer.y;
-    } else if (distSq > 4) {
-      p.x += dx * 0.55;
-      p.y += dy * 0.55;
     }
     p.vx = peer.vx;
     p.vy = peer.vy;
@@ -768,7 +843,9 @@ export class LevelDevilController {
       return;
     }
     const now = performance.now();
-    if (!force && now - this.lastSyncSentAt < 50) return;
+    // Relay caps at 12.5 Hz (25 req/s for two same-IP peers, safely under the 30/s IP window).
+    const minIntervalMs = this.onlineRelayMode ? 80 : 50;
+    if (!force && now - this.lastSyncSentAt < minIntervalMs) return;
     const me = this.engine.players[this.onlineSession.mySlot];
     if (!me) return;
     this.lastSyncSentAt = now;
@@ -883,6 +960,7 @@ export class LevelDevilController {
     this.onlineOpSeq += 1;
     this.onlineSession = null;
     this.onlineRoundLoaded = 0;
+    this.resetRemoteSmoothing();
     this.engine.clearOnlineConfig?.();
     this.uiState.paused = false;
     this.uiState.screen = 'map';
@@ -927,6 +1005,7 @@ export class LevelDevilController {
     this.onlineOpSeq += 1;
     this.onlineSession = null;
     this.onlineRoundLoaded = 0;
+    this.resetRemoteSmoothing();
     this.engine.clearOnlineConfig?.();
     this.uiState.quickPlay = quickPlay;
     this.engine.savedKeys = new Set(this.save.keys);
@@ -1369,6 +1448,7 @@ export class LevelDevilController {
         this.accumulator -= FIXED_DT;
       }
       if (this.onlineSession && this.uiState.screen === 'playing') {
+        this.stepRemotePlayerSmoothing(rawDt);
         this.emitLocalOnlineState(false);
       }
     }

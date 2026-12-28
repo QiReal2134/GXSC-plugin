@@ -4,6 +4,7 @@
 
 import { Hono } from 'hono';
 import { asc, desc, eq, inArray, sql } from 'drizzle-orm';
+import { z } from 'zod';
 import { ERROR_CODES } from '../../../shared/constants';
 import { computeNameColor } from '../../../shared/permissions';
 import {
@@ -523,7 +524,12 @@ export function createGameRoutes(deps: AppDeps) {
       const limited = await enforceLimit(c, 'game_sync', user.id, 1800, 60_000);
       if (limited) return limited;
 
-      const parsed = await parseJsonBody(c, gameMatchStateSyncSchema);
+      const parsed = await parseJsonBody(
+        c,
+        gameMatchStateSyncSchema.extend({
+          seq: z.number().int().nonnegative().safe().optional(),
+        })
+      );
       if (!parsed.ok) return parsed.response;
 
       const okRelay = matchmaker.relayState(user.id, parsed.data);

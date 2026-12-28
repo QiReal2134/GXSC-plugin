@@ -525,3 +525,36 @@ it('delivers identical deterministic round seeds to both players across match_fo
   expect(r2A.seed).toBe(r2B.seed);
   expect(r2A.levelIdx).toBe(r2B.levelIdx);
 });
+
+it('drops out-of-order HTTP relay frames and negotiates P2P on the latest stream even with a stale tab', () => {
+  const matches = new GameMatchmaker(['stun:stun.miwifi.com:3478'], { minRoundDurationMs: 0 });
+  const aEvents: Array<{ event: string; data: unknown }> = [];
+  const bOldEvents: Array<{ event: string; data: unknown }> = [];
+  const bNewEvents: Array<{ event: string; data: unknown }> = [];
+  const finish: OnMatchFinishFn = async (_m, slot) => computeEloUpdate(1000, 1000, slot);
+  const a = { userId: 'a', name: 'A', avatarUrl: null, rating: 1000 };
+  const b = { ...a, userId: 'b', name: 'B' };
+
+  matches.registerStream('a', (event, data) => aEvents.push({ event, data }), finish, true);
+  matches.registerStream('b', (event, data) => bOldEvents.push({ event, data }), finish, true);
+  matches.enqueue(a);
+  const joined = matches.enqueue(b).match!;
+
+  // Extra/stale SSE stream for B must still trigger peer_connect on the latest stream only.
+  aEvents.length = 0;
+  matches.registerStream('b', (event, data) => bNewEvents.push({ event, data }), finish, true);
+  expect(aEvents.some((e) => e.event === 'peer_connect')).toBe(true);
+  expect(bNewEvents.some((e) => e.event === 'peer_connect')).toBe(true);
+  expect(bOldEvents.some((e) => e.event === 'peer_stop')).toBe(true);
+
+  bNewEvents.length = 0;
+  const base = {
+    matchId: joined.matchId, round: 1, y: 144, vx: 0, vy: 0, facing: 1 as const,
+    dead: false, respawnDelay: 0, inputs: { left: false, right: true, jump: false, down: false },
+  };
+  expect(matches.relayState('a', { ...base, x: 120, seq: 5 })).toBe(true);
+  expect(matches.relayState('a', { ...base, x: 100, seq: 4 })).toBe(true);
+  expect(matches.relayState('a', { ...base, x: 140, seq: 6 })).toBe(true);
+  const relayed = bNewEvents.filter((e) => e.event === 'peer_state').map((e) => (e.data as { x: number }).x);
+  expect(relayed).toEqual([120, 140]);
+});

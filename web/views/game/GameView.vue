@@ -60,7 +60,10 @@ let generation = 0;
 const legacyAvailable = ref(false);
 let eventSource: EventSource | null = null;
 let gamePeer: GamePeer | null = null;
-let syncInFlight = false;
+let pendingPeerSession: GamePeerSession | null = null;
+const MAX_SYNC_IN_FLIGHT = 3;
+let syncInFlightCount = 0;
+let relaySeq = 0;
 let pendingSyncPacket: GameMatchState | null = null;
 const supportsP2P = typeof RTCPeerConnection !== 'undefined';
 const p2pEnabled = ref(supportsP2P);
@@ -262,20 +265,27 @@ async function importLegacy() {
   }
 }
 
-async function flushOnlineStateSync() {
-  if (syncInFlight || !pendingSyncPacket) return;
-  const pkt = pendingSyncPacket;
-  pendingSyncPacket = null;
-  syncInFlight = true;
-  try {
-    await api.syncGameMatchState(pkt);
-  } catch {
-    /* ignore dropped sync frames */
-  } finally {
-    syncInFlight = false;
-    if (pendingSyncPacket) {
-      void flushOnlineStateSync();
-    }
+function flushOnlineStateSync() {
+  while (syncInFlightCount < MAX_SYNC_IN_FLIGHT && pendingSyncPacket) {
+    const pkt = pendingSyncPacket;
+    pendingSyncPacket = null;
+    const seq = ++relaySeq;
+    syncInFlightCount += 1;
+    void fetch('/api/game/match/sync', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ...pkt, seq }),
+    })
+      .catch(() => {
+        /* ignore dropped sync frames */
+      })
+      .finally(() => {
+        syncInFlightCount = Math.max(0, syncInFlightCount - 1);
+        if (pendingSyncPacket) {
+          flushOnlineStateSync();
+        }
+      });
   }
 }
 
@@ -283,13 +293,41 @@ function handleOnlineStateEmit(payload: GameMatchState) {
   if (activeMatch.value?.matchId !== payload.matchId || activeMatch.value.round !== payload.round) return;
   if (gamePeer?.send(payload)) return;
   pendingSyncPacket = payload;
-  void flushOnlineStateSync();
+  flushOnlineStateSync();
 }
 
 function closeGamePeer() {
   gamePeer?.close();
   gamePeer = null;
+  pendingPeerSession = null;
   pendingSyncPacket = null;
+  controller?.setOnlineRelayMode(true);
+}
+
+function startPeerSession(session: GamePeerSession) {
+  const match = activeMatch.value;
+  if (!p2pEnabled.value || !match || match.matchId !== session.matchId) {
+    pendingPeerSession = session;
+    return;
+  }
+  pendingPeerSession = null;
+  closeGamePeer();
+  gamePeer = createGamePeer(session, match.mySlot, {
+    signal: api.signalGameMatch,
+    currentRound: () => activeMatch.value?.round,
+    onState: (packet) => controller?.applyRemotePeerState(packet),
+    onTransport: (mode) => {
+      transport.value = mode;
+      controller?.setOnlineRelayMode(mode !== 'p2p');
+      if (mode === 'p2p') {
+        pendingSyncPacket = null;
+        console.info('[game-p2p] connected', { matchId: session.matchId, sessionId: session.sessionId });
+      }
+    },
+    onFallback: (info) => {
+      console.warn('[game-p2p] fallback to relay', { matchId: session.matchId, sessionId: session.sessionId, ...info });
+    },
+  });
 }
 
 async function handleOnlineRoundWin(matchId: string, round: number) {
@@ -323,6 +361,9 @@ function enterOnlineMatch(match: ActiveOnlineMatch) {
   matchStatus.value = 'playing';
   waitingRoomCode.value = '';
   lastMatchSummary.value = null;
+  relaySeq = 0;
+  controller.setOnlineRelayMode(transport.value !== 'p2p');
+  void loadLeaderboard();
   canvasRef.value?.focus({ preventScroll: true });
   void controller.startOnlineMatch({
     matchId: match.matchId,
@@ -332,6 +373,9 @@ function enterOnlineMatch(match: ActiveOnlineMatch) {
     seed: match.seed,
     scores: match.scores,
   });
+  if (pendingPeerSession && pendingPeerSession.matchId === match.matchId) {
+    startPeerSession(pendingPeerSession);
+  }
 }
 
 function connectMatchStream() {
@@ -356,24 +400,8 @@ function connectMatchStream() {
   es.addEventListener('peer_connect', (ev) => {
     try {
       const session = JSON.parse((ev as MessageEvent).data) as GamePeerSession;
-      const match = activeMatch.value;
-      if (es !== eventSource || !p2pEnabled.value || match?.matchId !== session.matchId) return;
-      closeGamePeer();
-      gamePeer = createGamePeer(session, match.mySlot, {
-        signal: api.signalGameMatch,
-        currentRound: () => activeMatch.value?.round,
-        onState: (packet) => controller?.applyRemotePeerState(packet),
-        onTransport: (mode) => {
-          transport.value = mode;
-          if (mode === 'p2p') {
-            pendingSyncPacket = null;
-            console.info('[game-p2p] connected', { matchId: session.matchId, sessionId: session.sessionId });
-          }
-        },
-        onFallback: (info) => {
-          console.warn('[game-p2p] fallback to relay', { matchId: session.matchId, sessionId: session.sessionId, ...info });
-        },
-      });
+      if (es !== eventSource || !p2pEnabled.value) return;
+      startPeerSession(session);
     } catch {
       /* ignore malformed peer_connect event */
     }
@@ -420,6 +448,7 @@ function connectMatchStream() {
       };
       if (activeMatch.value?.matchId !== data.matchId || data.round <= activeMatch.value.round) return;
       pendingSyncPacket = null;
+      relaySeq = 0;
       activeMatch.value = {
         ...activeMatch.value,
         round: data.round,

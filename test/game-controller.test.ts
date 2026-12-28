@@ -179,9 +179,11 @@ it('suppresses stale emits during round transition curtain and never drops repla
   ctrl.destroy();
 });
 
-it('releases local countdown on active peer state and applies remote death/respawn cleanly', async () => {
+it('releases local countdown on active peer state, smooths remote movement, drops stale seq, and syncs death/respawn', async () => {
   const { ld, raceLevels } = loadRealEngine();
-  vi.stubGlobal('requestAnimationFrame', () => 0);
+  let frameCb: ((now: number) => void) | undefined;
+  vi.stubGlobal('requestAnimationFrame', (cb: (now: number) => void) => { frameCb = cb; return 1; });
+  vi.stubGlobal('cancelAnimationFrame', () => {});
   vi.stubGlobal('requestIdleCallback', () => 0);
   const runtime = {
     CANVAS_W: 854, CANVAS_H: 480, GAME_OFF_X: 0, GAME_SCALE: 1,
@@ -198,22 +200,34 @@ it('releases local countdown on active peer state and applies remote death/respa
   expect(eng.countdownActive).toBe(true);
 
   ctrl.applyRemotePeerState({
-    matchId: 'm2', round: 1, slot: 0, x: 140, y: 144, vx: 60, vy: 0, facing: 1,
+    matchId: 'm2', round: 1, slot: 0, seq: 10, x: 140, y: 144, vx: 60, vy: 0, facing: 1,
     dead: false, respawnDelay: 0, inputs: { left: false, right: true, jump: false, down: false },
   });
   expect(eng.countdownActive).toBe(false);
   expect(eng.players[1]!.enabled).toBe(true);
-  expect(eng.players[0]!.x).toBe(140);
+  // Stale out-of-order packet must be dropped.
+  ctrl.applyRemotePeerState({
+    matchId: 'm2', round: 1, slot: 0, seq: 9, x: 80, y: 144, vx: -60, vy: 0, facing: -1,
+    dead: false, respawnDelay: 0, inputs: { left: true, right: false, jump: false, down: false },
+  });
+  // Step frames to let exponential smoothing pull P1 toward target x=140.
+  let t = performance.now();
+  for (let i = 0; i < 6; i += 1) {
+    t += 16;
+    const cb = frameCb as ((now: number) => void) | undefined;
+    if (cb) cb(t);
+  }
+  expect(eng.players[0]!.x).toBeGreaterThan(115);
 
   ctrl.applyRemotePeerState({
-    matchId: 'm2', round: 1, slot: 0, x: 140, y: 144, vx: 0, vy: 0, facing: 1,
+    matchId: 'm2', round: 1, slot: 0, seq: 11, x: 140, y: 144, vx: 0, vy: 0, facing: 1,
     dead: true, respawnDelay: 0.25, inputs: { left: false, right: false, jump: false, down: false },
   });
   expect(eng.players[0]!.dead).toBe(true);
   expect(eng.players[0]!.enabled).toBe(false);
 
   ctrl.applyRemotePeerState({
-    matchId: 'm2', round: 1, slot: 0, x: 99, y: 144, vx: 0, vy: 0, facing: 1,
+    matchId: 'm2', round: 1, slot: 0, seq: 12, x: 99, y: 144, vx: 0, vy: 0, facing: 1,
     dead: false, respawnDelay: 0, inputs: { left: false, right: false, jump: false, down: false },
   });
   expect(eng.players[0]!.dead).toBe(false);

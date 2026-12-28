@@ -29,6 +29,7 @@ export interface ActiveMatch {
   round: number;
   levelIdx: number;
   roundSeed: number;
+  relaySeq: [number, number];
   deck: number[];
   status: 'active' | 'settling' | 'finished';
   createdAt: number;
@@ -279,14 +280,21 @@ export class GameMatchmaker {
     };
   }
 
-  // Start only after both match snapshots have been delivered. A reconnect gets
-  // a fresh ID; multiple tabs must not race to answer the same offer.
+  private latestStream(userId: string): StreamClient | undefined {
+    const clients = this.streams.get(userId);
+    if (!clients || clients.size === 0) return undefined;
+    let last: StreamClient | undefined;
+    for (const c of clients) last = c;
+    return last;
+  }
+
+  // Start once both players have an active P2P-capable stream. Targeting only
+  // the latest stream per user prevents stale mobile reconnect sockets or an
+  // extra tab from permanently suppressing negotiation or racing on answers.
   private refreshPeerSession(match: ActiveMatch): void {
-    const players = [match.p1.userId, match.p2.userId];
-    const ready = players.every((id) => {
-      const clients = this.streams.get(id);
-      return clients?.size === 1 && clients.values().next().value?.p2p;
-    });
+    const players = [match.p1.userId, match.p2.userId] as const;
+    const latest = players.map((id) => this.latestStream(id));
+    const ready = latest.every((c) => Boolean(c?.p2p));
     if (!ready && !match.peerSession) return;
     match.updatedAt = this.now();
     if (!ready) {
@@ -297,7 +305,18 @@ export class GameMatchmaker {
     const sessionId = randomId('rtc');
     match.peerSession = { id: sessionId, next: 'offer' };
     const session: GamePeerSession = { matchId: match.id, sessionId, stunUrls: this.stunUrls };
-    for (const id of players) this.pushToUser(id, 'peer_connect', session);
+    for (let i = 0; i < players.length; i += 1) {
+      const target = latest[i];
+      const clients = this.streams.get(players[i]!);
+      if (clients) {
+        for (const c of clients) {
+          if (c !== target) {
+            try { c.send('peer_stop', { matchId: match.id }); } catch { /* ignore */ }
+          }
+        }
+      }
+      try { target?.send('peer_connect', session); } catch { /* ignore */ }
+    }
   }
 
   relaySignal(userId: string, signal: GameMatchSignal): boolean {
@@ -308,7 +327,8 @@ export class GameMatchmaker {
     const offer = signal.type === 'offer';
     if (userId !== (offer ? match.p1 : match.p2).userId) return false;
     session.next = offer ? 'answer' : 'done';
-    this.pushToUser((offer ? match.p2 : match.p1).userId, 'peer_signal', signal);
+    const recipient = this.latestStream((offer ? match.p2 : match.p1).userId);
+    try { recipient?.send('peer_signal', signal); } catch { /* ignore */ }
     return true;
   }
 
@@ -362,6 +382,7 @@ export class GameMatchmaker {
       round: 1,
       levelIdx,
       roundSeed: generateRoundSeed(),
+      relaySeq: [-1, -1],
       deck,
       status: 'active',
       createdAt: now,
@@ -465,7 +486,7 @@ export class GameMatchmaker {
     return { match: this.serializeMatchForUser(match, player.userId) };
   }
 
-  relayState(userId: string, payload: GameMatchState): boolean {
+  relayState(userId: string, payload: GameMatchState & { seq?: number }): boolean {
     const match = this.matches.get(payload.matchId);
     if (!match || match.status !== 'active' || match.round !== payload.round) return false;
     let slot: 0 | 1;
@@ -478,6 +499,10 @@ export class GameMatchmaker {
       opponentId = match.p1.userId;
     } else {
       return false;
+    }
+    if (typeof payload.seq === 'number') {
+      if (payload.seq <= match.relaySeq[slot]) return true;
+      match.relaySeq[slot] = payload.seq;
     }
     match.updatedAt = this.now();
     this.pushToUser(opponentId, 'peer_state', {
@@ -526,6 +551,7 @@ export class GameMatchmaker {
     match.roundStartedAt = nowMs;
     match.levelIdx = drawNextLevel(match.deck);
     match.roundSeed = generateRoundSeed();
+    match.relaySeq = [-1, -1];
     const nextRoundPayload = {
       matchId: match.id,
       round: match.round,

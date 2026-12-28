@@ -1,6 +1,6 @@
 {
   "id": "GXSC-plugin",
-  "version": "1.3.4",
+  "version": "1.3.5",
   "cardienApi": 1,
   "entries": {
     "server": "server/index.ts",
