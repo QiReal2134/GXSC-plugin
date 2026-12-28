@@ -130,7 +130,10 @@ export const consumeInvite: ConsumeInvite = async (tx, currentConfig, inviteCode
 
   const notEffectivelyBanned = or(
     eq(users.isBanned, false),
-    and(eq(users.isBanned, true), sql`${users.bannedUntil} IS NOT NULL AND ${users.bannedUntil} <= ${now}`),
+    and(
+      eq(users.isBanned, true),
+      sql`${users.bannedUntil} IS NOT NULL AND ${users.bannedUntil} <= ${now.toISOString()}::timestamptz`,
+    ),
   );
   const inviterCond =
     inviterQuota === null
