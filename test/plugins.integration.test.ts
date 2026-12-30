@@ -9,6 +9,7 @@ import { MemoryStorageService } from '@server/services/storage-r2';
 import { DEFAULT_SITE_CONFIG, ERROR_CODES, type SiteConfig } from '@shared/constants';
 import { ALL_PERMISSIONS } from '@shared/permissions';
 import {
+  GAME_INSTALLED,
   FORUM_PLUGINS,
   LEGACY_PLUGINS,
   isPluginEnabled,
@@ -127,8 +128,8 @@ describe('Plugin registry, config normalization & server endpoint gating', () =>
   });
 
   it('normalizes legacy, forum, partial and malformed configs robustly', () => {
-    expect(matchPluginForApiPath('/api/game/leaderboard')).toBe('game');
-    expect(matchPluginForApiPath('/api/game/')).toBe('game');
+    expect(matchPluginForApiPath('/api/game/leaderboard')).toBe(GAME_INSTALLED ? 'game' : null);
+    expect(matchPluginForApiPath('/api/game/')).toBe(GAME_INSTALLED ? 'game' : null);
     expect(matchPluginForApiPath('/api//toys/quiz')).toBe('toys');
     expect(matchPluginForApiPath('/api/chat/rooms')).toBe('chat');
     expect(matchPluginForApiPath('/api/checkin')).toBe('checkin');
@@ -145,7 +146,7 @@ describe('Plugin registry, config normalization & server endpoint gating', () =>
 
     // Missing plugins field -> legacy all-on
     expect(normalizePluginFlags(undefined)).toEqual(LEGACY_PLUGINS);
-    expect(isPluginEnabled({}, 'game')).toBe(true);
+    expect(isPluginEnabled({}, 'game')).toBe(GAME_INSTALLED);
     expect(isPluginEnabled({}, 'checkin')).toBe(true);
 
     // Missing optional modules remain off; previously core features default on.
@@ -367,7 +368,7 @@ describe('Plugin registry, config normalization & server endpoint gating', () =>
     const enableAll = await h.json<{ config: SiteConfig }>('/api/admin/config', {
       method: 'PUT',
       cookie: adminCookie,
-      body: { plugins: { game: true, toys: true } },
+      body: { plugins: { ...(GAME_INSTALLED ? { game: true } : {}), toys: true } },
     });
     expect(enableAll.status).toBe(200);
     expect(enableAll.body.data?.config.plugins).toEqual(LEGACY_PLUGINS);
@@ -405,14 +406,14 @@ describe('Plugin registry, config normalization & server endpoint gating', () =>
       cookie: adminCookie,
       body: { completed: [0, 1], keys: ['1-1'], totalDeaths: 3, playSeconds: 45 },
     });
-    expect(gameSync.status).toBe(200);
-    expect(gameSync.body.data?.completed).toEqual([0, 1]);
+    expect(gameSync.status).toBe(GAME_INSTALLED ? 200 : 404);
+    if (GAME_INSTALLED) expect(gameSync.body.data?.completed).toEqual([0, 1]);
 
     // Disable all 4 plugins -> all return 404
     const disableAll = await h.json<{ config: SiteConfig }>('/api/admin/config', {
       method: 'PUT',
       cookie: adminCookie,
-      body: { plugins: { game: false, toys: false, chat: false, checkin: false } },
+      body: { plugins: { ...(GAME_INSTALLED ? { game: false } : {}), toys: false, chat: false, checkin: false } },
     });
     expect(disableAll.status).toBe(200);
     expect(disableAll.body.data?.config.plugins).toEqual(FORUM_PLUGINS);
@@ -426,7 +427,7 @@ describe('Plugin registry, config normalization & server endpoint gating', () =>
     const reenableAll = await h.json<{ config: SiteConfig }>('/api/admin/config', {
       method: 'PUT',
       cookie: adminCookie,
-      body: { plugins: { game: true, toys: true, chat: true, checkin: true } },
+      body: { plugins: { ...(GAME_INSTALLED ? { game: true } : {}), toys: true, chat: true, checkin: true } },
     });
     expect(reenableAll.status).toBe(200);
 
@@ -455,7 +456,8 @@ describe('Plugin registry, config normalization & server endpoint gating', () =>
       '/api/game/progress',
       { cookie: adminCookie },
     );
-    expect(gameAfter.status).toBe(200);
+    expect(gameAfter.status).toBe(GAME_INSTALLED ? 200 : 404);
+    if (!GAME_INSTALLED) return;
     expect(gameAfter.body.data?.completed).toEqual([0, 1]);
     expect(gameAfter.body.data?.keys).toEqual(['1-1']);
     expect(gameAfter.body.data?.totalDeaths).toBe(3);
@@ -475,7 +477,7 @@ describe('Plugin registry, config normalization & server endpoint gating', () =>
     expect(initConfig.loginWall).toBe('none');
 
     // All 4 plugin modules work out of the box under legacy preset
-    expect((await h.json('/api/game/lobby', { cookie: adminCookie })).status).toBe(200);
+    expect((await h.json('/api/game/lobby', { cookie: adminCookie })).status).toBe(GAME_INSTALLED ? 200 : 404);
     expect((await h.json('/api/toys/quizzes', { cookie: adminCookie })).status).toBe(200);
     expect((await h.json('/api/chat/rooms', { cookie: adminCookie })).status).toBe(200);
     expect((await h.json('/api/checkin/status', { cookie: adminCookie })).status).toBe(200);
@@ -531,7 +533,7 @@ describe('Plugin registry, config normalization & server endpoint gating', () =>
     expect(boot.config.plugins).toEqual(LEGACY_PLUGINS);
 
     // All 4 plugins are accessible
-    expect((await h.json('/api/game/lobby', { cookie: adminCookie })).status).toBe(200);
+    expect((await h.json('/api/game/lobby', { cookie: adminCookie })).status).toBe(GAME_INSTALLED ? 200 : 404);
     expect((await h.json('/api/toys/quizzes', { cookie: adminCookie })).status).toBe(200);
     expect((await h.json('/api/chat/rooms', { cookie: adminCookie })).status).toBe(200);
     expect((await h.json('/api/checkin/status', { cookie: adminCookie })).status).toBe(200);
@@ -552,7 +554,11 @@ describe('Plugin registry, config normalization & server endpoint gating', () =>
       cookie: adminCookie,
       body: { plugins: { game: false } },
     });
-    expect(disableGame.status).toBe(200);
+    expect(disableGame.status).toBe(GAME_INSTALLED ? 200 : 400);
+    if (!GAME_INSTALLED) {
+      expect((await h.json('/api/game/lobby', { cookie: adminCookie })).status).toBe(404);
+      return;
+    }
     expect(disableGame.body.data?.config.plugins).toEqual({
       ...LEGACY_PLUGINS,
       game: false,

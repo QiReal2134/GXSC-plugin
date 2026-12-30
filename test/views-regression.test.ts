@@ -168,27 +168,58 @@ it('keeps review notes per item and ignores repeated and composing actions', asy
   await mount(ReviewQueue, '/admin/review');
   const note = '[aria-label="审核备注"]';
   fill(note, 'only first');
-  window.dispatchEvent(new KeyboardEvent('keydown', { key: 'j' }));
+  const row = () => document.querySelector<HTMLButtonElement>('.review-row[aria-current="true"]')!;
+  const keydown = (key: string, options: KeyboardEventInit = {}) =>
+    document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, ...options }));
+  const outside = ['button', 'a', 'input', 'textarea', 'select'].map(tag => {
+    const el = document.createElement(tag);
+    el.tabIndex = 0;
+    document.body.append(el);
+    return el;
+  });
+  for (const el of [document.body, ...outside]) {
+    el.focus();
+    for (const key of ['a', 'r']) {
+      keydown(key);
+      keydown(key, { altKey: true });
+    }
+  }
+  row().focus();
+  for (const key of ['a', 'r']) keydown(key);
+  const modal = document.createElement('div');
+  modal.setAttribute('aria-modal', 'true');
+  document.body.append(modal);
+  for (const key of ['a', 'r']) keydown(key, { altKey: true });
+  modal.remove();
+  expect(act).not.toHaveBeenCalled();
+  keydown('j');
   await flush();
   expect(document.querySelector<HTMLInputElement>(note)!.value).toBe('');
-  window.dispatchEvent(new KeyboardEvent('keydown', { key: 'r' }));
+  expect(document.activeElement).toBe(row());
+  keydown('r', { altKey: true });
   await flush();
   expect(act).toHaveBeenCalledWith(expect.objectContaining({ postId: '13', reason: undefined }));
   expect(document.querySelector<HTMLInputElement>(note)!.value).toBe('only first');
-  window.dispatchEvent(new KeyboardEvent('keydown', { key: 'r', repeat: true }));
-  window.dispatchEvent(new KeyboardEvent('keydown', { key: 'r', isComposing: true }));
+  row().focus();
+  keydown('r', { altKey: true, repeat: true });
+  keydown('r', { altKey: true, isComposing: true });
   await flush();
   expect(act).toHaveBeenCalledTimes(1);
 });
 
-it('retains unpreviewed media in original order and hides the immutable anonymous setting', async () => {
+it('retains unpreviewed media in original order when removing a file and hides the immutable anonymous setting', async () => {
   vi.spyOn(api, 'getPost').mockResolvedValue({ isOwner: true, post: {
-    ...post, mediaIds: ['pending', 'ready'], media: [{ id: 'ready', url: '/ready.jpg' }],
+    ...post, mediaIds: ['pending', 'file', 'ready'], media: [
+      { id: 'ready', url: '/ready.jpg' },
+      { id: 'file', mediaKind: 'file', url: '/file.txt' },
+    ],
   } });
   const update = vi.spyOn(api, 'updatePost').mockResolvedValue({ post });
   await mount(ComposeView, '/compose?edit=12');
   expect(document.body.textContent).toContain('待人工审');
   expect(document.body.textContent).not.toContain('匿名发布');
+  button('移除').click();
+  await flush();
   button('保存修改').click();
   await flush();
   expect(update).toHaveBeenCalledWith(expect.objectContaining({ mediaIds: ['pending', 'ready'] }));
@@ -371,7 +402,9 @@ it('refills a drained review page instead of reporting a false empty state', asy
     .mockResolvedValueOnce({ items: [{ ...post, id: '13', title: 'second page', status: 'pending' }] });
   vi.spyOn(api, 'adminPostStatus').mockResolvedValue({ updated: true });
   await mount(ReviewQueue, '/admin/review');
-  window.dispatchEvent(new KeyboardEvent('keydown', { key: 'a' }));
+  const selected = document.querySelector<HTMLButtonElement>('.review-row[aria-current="true"]')!;
+  selected.focus();
+  selected.dispatchEvent(new KeyboardEvent('keydown', { key: 'a', altKey: true, bubbles: true }));
   await flush();
   expect(queue).toHaveBeenLastCalledWith(expect.objectContaining({ cursor: 'more' }));
   expect(document.body.textContent).toContain('second page');

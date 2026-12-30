@@ -188,7 +188,7 @@ export async function listRecommendations(
             isNotEffectivelyBannedOrNullSql(new Date(nowMs)),
           ),
         )
-        .orderBy(desc(posts.createdAt))
+        .orderBy(desc(sql`COALESCE(${posts.publishedAt}, ${posts.createdAt})`))
         .limit(100);
 
       const pinnedVisCtx = await preloadVisibilityContext(db, pinnedRows, user, myBlockSet);
@@ -211,7 +211,7 @@ export async function listRecommendations(
       ? sql`CASE WHEN ${posts.blockId} IN (${sql.join([...myBlockSet].map((id) => sql`${id}`), sql`, `)}) THEN 1 ELSE 0 END`
       : sql`0`;
 
-  const timeDecayExpr = sql`(1.0 / (1.0 + GREATEST(0.0, (${nowMs}::double precision - EXTRACT(EPOCH FROM ${posts.createdAt}) * 1000.0) / 3600000.0) / 24.0))`;
+  const timeDecayExpr = sql`(1.0 / (1.0 + GREATEST(0.0, (${nowMs}::double precision - EXTRACT(EPOCH FROM COALESCE(${posts.publishedAt}, ${posts.createdAt})) * 1000.0) / 3600000.0) / 24.0))`;
   const randomExpr = sql`(((hashtext(${posts.id})::bigint & 2147483647) % 10000) / 10000.0)`;
   const typeBonusExpr = pollsEnabled
     ? sql`(CASE WHEN ${posts.pollJson} IS NOT NULL THEN ${bonus.vote}::double precision ELSE ${bonus.post}::double precision END)`
@@ -291,6 +291,7 @@ export async function listRecommendations(
       reportCount: posts.reportCount,
       isDeleted: posts.isDeleted,
       isArchived: posts.isArchived,
+      publishedAt: posts.publishedAt,
       createdAt: posts.createdAt,
       updatedAt: posts.updatedAt,
       authorName: sql<string | null>`${users.name}`.as('author_name'),

@@ -4,7 +4,7 @@ import { createApp, h, nextTick } from 'vue';
 import { createMemoryHistory, createRouter, RouterView } from 'vue-router';
 import { describe, expect, it, vi } from 'vitest';
 import { DEFAULT_SITE_CONFIG, type SiteConfig } from '@shared/constants';
-import { PLUGIN_DEFINITIONS, type PluginFlags } from '@shared/plugins';
+import { GAME_INSTALLED, PLUGIN_DEFINITIONS, type PluginFlags } from '@shared/plugins';
 import { api, ApiError } from '@web/api/client';
 import { useSiteStore } from '@web/stores/site';
 import PluginsView from '../web/views/admin/PluginsView.vue';
@@ -48,31 +48,32 @@ describe('PluginsView', () => {
       for (const def of PLUGIN_DEFINITIONS) {
         expect(root.textContent).toContain(def.label);
       }
-      expect(root.textContent).toContain('已启用 5/8');
+      expect(root.textContent).toContain(`已启用 5/${PLUGIN_DEFINITIONS.length}`);
 
       const switches = Array.from(root.querySelectorAll<HTMLButtonElement>('button[role=switch]'));
       expect(switches).toHaveLength(PLUGIN_DEFINITIONS.length);
 
-      const gameSwitch = root.querySelector<HTMLButtonElement>('button[aria-label="游戏"]')!;
-      gameSwitch.click();
+      const id = GAME_INSTALLED ? 'game' : 'chat';
+      const label = GAME_INSTALLED ? '游戏' : '公共聊天室';
+      root.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`)!.click();
       await nextTick();
 
-      expect(updateSpy).toHaveBeenCalledWith({ plugins: { game: true } });
+      expect(updateSpy).toHaveBeenCalledWith({ plugins: { [id]: true } });
       expect(switches.every((btn) => btn.disabled)).toBe(true);
-      expect(site.isPluginEnabled('game')).toBe(false);
+      expect(site.isPluginEnabled(id)).toBe(false);
 
       resolveSave({
         config: {
           ...site.config,
-          plugins: { ...site.config.plugins, game: true },
+          plugins: { ...site.config.plugins, [id]: true },
         },
       });
       await Promise.resolve();
       await nextTick();
 
-      expect(site.isPluginEnabled('game')).toBe(true);
+      expect(site.isPluginEnabled(id)).toBe(true);
       expect(switches.every((btn) => !btn.disabled)).toBe(true);
-      expect(root.textContent).toContain('已启用 6/8');
+      expect(root.textContent).toContain(`已启用 6/${PLUGIN_DEFINITIONS.length}`);
       expect(site.toasts.some((t) => t.type === 'success')).toBe(true);
     } finally {
       app.unmount();
@@ -104,7 +105,7 @@ describe('PluginsView', () => {
       expect(site.isPluginEnabled('toys')).toBe(true);
       expect(toysSwitch.getAttribute('aria-checked')).toBe('true');
       expect(toysSwitch.disabled).toBe(false);
-      expect(root.textContent).toContain('已启用 5/8');
+      expect(root.textContent).toContain(`已启用 5/${PLUGIN_DEFINITIONS.length}`);
       expect(site.toasts.some((t) => t.type === 'error' && t.message === '保存失败')).toBe(true);
     } finally {
       app.unmount();

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { getVisiblePlayLinks } from '../play-links';
+import { getVisiblePlayLinks } from '@web/installed';
 import { computed } from 'vue';
 import { RouterLink } from 'vue-router';
 import { useSiteStore } from '@web/stores/site';

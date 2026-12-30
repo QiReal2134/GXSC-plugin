@@ -2,7 +2,6 @@ import type { PluginDefinition, PluginFlags } from '../../shared/plugins';
 
 export const GXSC_INSTALLED = true;
 export const PLUGIN_DEFINITIONS: readonly PluginDefinition[] = [
-  { id: 'game', label: '游戏', apiPrefixes: ['/api/game'] },
   { id: 'toys', label: '小工具', apiPrefixes: ['/api/toys'] },
   { id: 'chat', label: '公共聊天室', apiPrefixes: ['/api/chat'] },
   { id: 'checkin', label: '每日签到', apiPrefixes: ['/api/checkin'] },
@@ -18,6 +17,6 @@ export const FORUM_PLUGINS: Readonly<PluginFlags> = {
   levels: true, invites: true, polls: true, recommend: true,
 };
 export const LEGACY_PLUGINS: Readonly<PluginFlags> = {
-  game: true, toys: true, chat: true, checkin: true,
+  game: false, toys: true, chat: true, checkin: true,
   levels: true, invites: true, polls: true, recommend: true,
 };

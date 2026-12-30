@@ -39,5 +39,12 @@ jobs:
           git -C plugin rev-parse HEAD
           node core/scripts/components.mjs install plugin
           node core/scripts/components.mjs status
-          npm --prefix core ci --no-audit --no-fund
-          npm --prefix core run check
+          npm --prefix core ci --prefer-offline --no-audit --no-fund
+      - name: Restore type information and test timings
+        uses: actions/cache@v4
+        with:
+          path: core/node_modules/.cache/cardien
+          key: checks-${{ runner.os }}-node22-gxsc-${{ hashFiles('core/package-lock.json', 'core/tsconfig.json') }}-${{ github.sha }}
+          restore-keys: |
+            checks-${{ runner.os }}-node22-gxsc-${{ hashFiles('core/package-lock.json', 'core/tsconfig.json') }}-
+      - run: npm --prefix core run check

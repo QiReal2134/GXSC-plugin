@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { GAME_INSTALLED } from '@shared/plugins';
 import { afterEach, expect, it, vi } from 'vitest';
 import { createApp, h, type App } from 'vue';
 import { createMemoryHistory, createRouter } from 'vue-router';
@@ -67,15 +68,15 @@ it('avoids a second directory and keeps direct access to each toy on desktop', a
   await mount('/boards');
   expect(document.querySelector('nav[aria-label="板块"]')).toBeNull();
   expect(Array.from(document.querySelectorAll('aside a'), a => a.getAttribute('href')))
-    .toEqual(['/toys', '/game', '/toys/transfer', '/toys/quiz', '/toys/ama', '/toys/christmas']);
+    .toEqual(['/toys', ...(GAME_INSTALLED ? ['/game'] : []), '/toys/transfer', '/toys/quiz', '/toys/ama', '/toys/christmas']);
 });
 
-it('retains check-in and the two mobile links without mounting the desktop tools', async () => {
+it('retains check-in and the installed mobile links without mounting the desktop tools', async () => {
   const router = await mount('/', false);
   expect(document.querySelector('aside')?.textContent).toContain('打卡');
   expect(document.querySelector('aside nav')).toBeNull();
-  expect(Array.from(document.querySelectorAll('nav[aria-label="游戏与小工具"] a'), a => a.getAttribute('href')))
-    .toEqual(['/game', '/toys']);
+  expect(Array.from(document.querySelectorAll(GAME_INSTALLED ? 'nav[aria-label="游戏与小工具"] a' : 'nav[aria-label="小工具"] a'), a => a.getAttribute('href')))
+    .toEqual(GAME_INSTALLED ? ['/game', '/toys'] : ['/toys']);
   await router.push('/?q=music');
   expect(document.querySelector('aside')).toBeNull();
 });

@@ -3,7 +3,7 @@ import { eq } from 'drizzle-orm';
 import { createApp } from '@server/app';
 import { createPgliteDb, type PgliteDbHandle } from '@server/db/client';
 import { saveSiteConfig } from '@server/db/queries/config';
-import { customTitles, inviteCodes, moderationLogs, posts, sessions, userCustomTitles, users } from '@server/db/schema';
+import { customTitles, inviteCodes, moderationLogs, posts, publicationOutbox, sessions, userCustomTitles, users } from '@server/db/schema';
 import { hashSessionToken } from '@server/middleware/auth';
 import { MemoryKvStore } from '@server/services/cache-kv';
 import { computeCheckinExp, POST_EXP_REWARD } from '@shared/levels';
@@ -11,14 +11,19 @@ import { ALL_PERMISSIONS, DEFAULT_USER_PERMISSIONS } from '@shared/permissions';
 
 const ORIGIN = 'https://forum.example.test';
 let handle: PgliteDbHandle | undefined;
-afterEach(async () => { await handle?.close(); handle = undefined; });
+const pending: Promise<unknown>[] = [];
+afterEach(async () => {
+  await Promise.all(pending.splice(0));
+  await handle?.close();
+  handle = undefined;
+});
 
 async function harness() {
   handle = await createPgliteDb({ applySchema: true });
   const { db } = handle;
   let now = Date.UTC(2026, 6, 1, 4);
   const kv = new MemoryKvStore({ now: () => now });
-  const app = createApp({ db, kv, now: () => now, env: { NODE_ENV: 'test', SITE_ORIGIN: ORIGIN, IP_RATE_LIMIT: 500 } });
+  const app = createApp({ db, kv, waitUntil: job => pending.push(job), now: () => now, env: { NODE_ENV: 'test', SITE_ORIGIN: ORIGIN, IP_RATE_LIMIT: 500 } });
   await saveSiteConfig(db, { loginWall: 'none', registrationMode: 'account', plugins: { checkin: true } });
   for (const id of ['owner', 'member']) {
     const owner = id === 'owner';
@@ -87,6 +92,10 @@ describe('member plugin dependencies', () => {
     const on = await h.api('checkin', 'POST', {}, 'member');
     expect(on.body.data).toMatchObject({ expAwarded: computeCheckinExp(2), streak: 2, totalCheckins: 2 });
     expect((await h.api('admin/post-status', 'POST', { id: '102', action: 'approve' })).status).toBe(200);
+    await Promise.all(pending.splice(0));
+    const jobs = await h.db.select().from(publicationOutbox);
+    expect(jobs).toHaveLength(2);
+    expect(jobs.every(job => job.completedAt !== null)).toBe(true);
     expect((await h.member()).exp).toBe(200 + computeCheckinExp(2) + POST_EXP_REWARD);
   });
 

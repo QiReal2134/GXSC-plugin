@@ -1,6 +1,6 @@
 import { defineAsyncComponent } from 'vue';
 import type { RouteRecordRaw } from 'vue-router';
-export { getVisiblePlayLinks, preloadGameAssets } from './play-links';
+export { getVisiblePlayLinks } from './play-links';
 
 export const hasGxscPlugin = true;
 export const extensionRoutes: RouteRecordRaw[] = [
@@ -39,12 +39,6 @@ export const extensionRoutes: RouteRecordRaw[] = [
     name: 'toys-ama',
     component: () => import('./views/toys/TruthChallengeView.vue'),
     meta: { layout: 'app', plugin: 'toys', title: '真心话挑战' },
-  },
-  {
-    path: '/game',
-    name: 'game',
-    component: () => import('./views/game/GameView.vue'),
-    meta: { layout: 'app', plugin: 'game', title: '游戏' },
   },
 ];
 export const extensionAdminRoutes: RouteRecordRaw[] = [

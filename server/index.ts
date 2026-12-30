@@ -2,7 +2,6 @@ import { Hono } from 'hono';
 import type { AppDeps, AppHonoEnv } from '../../server/routes/context';
 import { createChatRoutes } from './routes/chat';
 import { createCheckinRoutes } from './routes/checkin';
-import { createGameRoutes } from './routes/game';
 import { createInviteRoutes } from './routes/invites';
 import { createPollRoutes } from './routes/polls';
 import { createRecommendRoutes } from './routes/recommend';
@@ -14,7 +13,6 @@ export function createExtensionRoutes(deps: AppDeps) {
   return new Hono<AppHonoEnv>()
     .route('/chat', createChatRoutes(deps))
     .route('/', createCheckinRoutes(deps))
-    .route('/game', createGameRoutes(deps))
     .route('/auth', createInviteRoutes(deps))
     .route('/', createPollRoutes(deps))
     .route('/recommend', createRecommendRoutes(deps))
