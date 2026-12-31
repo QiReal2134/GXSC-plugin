@@ -4,7 +4,7 @@ GXSC-plugin 是可选的本地源码扩展，提供小工具、公共聊天室�
 
 ## 安装
 
-将本仓库 v1.4.0 与 [Cardien v2.23.0](https://github.com/QiReal2134/Cardien/releases/tag/v2.23.0) 并排检出。CI 通过 CARDIEN_CORE_REF 指定对应的核心提交，默认跟随 main。请在 Cardien 目录运行以下命令。
+将本仓库 v1.5.0 与 [Cardien v2.24.0](https://github.com/QiReal2134/Cardien/releases/tag/v2.24.0) 并排检出。CI 通过 CARDIEN_CORE_REF 指定对应的核心提交，默认跟随 main。请在 Cardien 目录运行以下命令。
 
 ```bash
 npm run gxsc:install -- ../GXSC-plugin
@@ -14,6 +14,8 @@ npm run check
 ```
 
 部署同一目录的后端和 `web/dist`，重启 Cardien API。具备站点配置权限的管理员可在「GXSC 扩展」逐项启用或暂停模块。仅安装 GXSC 时可使用与两个版本匹配的预编译组合包，之后可通过后台「系统更新」更新 GXSC-plugin。
+
+开启「邀请码」后，登录用户可在「我的」或 `/invites` 生成邀请链接与二维码、查看剩余名额或作废邀请码。注册页会预先检查邀请码是否可用，成功注册时才扣减名额。「注册需邀请码」由站点配置单独控制。
 
 从 v1.3.x 升级请先备份数据库和配置，在新目录检出配套核心与插件并一起部署。若需保留游戏，请同时检出 [Game-plugin v1.0.0](https://github.com/QiReal2134/Game-plugin/releases/tag/v1.0.0)，在构建前运行 `npm run game:install -- ../Game-plugin`。安装 Game 后请手动部署匹配的源码和前端。
 

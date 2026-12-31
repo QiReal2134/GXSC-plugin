@@ -1,5 +1,6 @@
 import { randomBytes } from 'node:crypto';
 import { Hono } from 'hono';
+import { z } from 'zod';
 import { and, desc, eq, gt, isNull, not, or, sql } from 'drizzle-orm';
 import { ERROR_CODES, type SiteConfig } from '../../../shared/constants';
 import { getUserInviteQuota, MIN_LEVEL, type InviteQuotaInput } from '../../../shared/levels';
@@ -16,6 +17,7 @@ import { isEffectivelyBanned } from '../../../shared/ban';
 import { InviteConsumeError, type PreflightInvite, type ConsumeInvite } from '../../../server/extension-contract';
 
 const INVITE_ALPHABET = '23456789ABCDEFGHJKLMNPQRSTUVWXYZ';
+const checkInviteSchema = z.object({ code: z.string().trim().min(1).max(128) });
 
 function generateInviteCodeString(): string {
   const bytes = randomBytes(8);
@@ -163,6 +165,21 @@ export const consumeInvite: ConsumeInvite = async (tx, currentConfig, inviteCode
 export function createInviteRoutes(deps: AppDeps) {
   const { db, kv } = deps;
   return new Hono<AppHonoEnv>()
+    // A preview never reserves a seat. Registration rechecks and consumes it in its own transaction.
+    .post('/invites/check', async (c) => {
+      const now = deps.now?.() ?? Date.now();
+      const rl = await checkRouteRateLimit(kv, 'invite_preview', c.get('clientIp') || 'unknown', 30, 60_000, now);
+      if (!rl.allowed) {
+        c.header('Retry-After', String(rl.retryAfterSec));
+        return fail(c, ERROR_CODES.RATE_LIMITED, '请求过于频繁，请稍后再试', 429);
+      }
+      const parsed = await parseJsonBody(c, checkInviteSchema);
+      if (!parsed.ok) return parsed.response;
+      const { config } = await getCachedSiteConfigRow(db, kv);
+      const error = await preflightInvite(db, config, parsed.data.code.toUpperCase(), now);
+      return ok(c, { valid: !error });
+    })
+
     .get('/invites', async (c) => {
       const user = c.get('user');
       if (!user) {

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue';
+import { computed, onMounted, ref, watch } from 'vue';
 import { api, apiRequest, ApiError } from '@web/api/client';
 import { confirmAction } from '@web/composables/useConfirm';
 import { useSiteStore } from '@web/stores/site';
@@ -16,6 +16,11 @@ interface InviteItem {
   createdAt: string;
 }
 
+const props = withDefaults(defineProps<{
+  embedded?: boolean;
+  makeLink?: (code: string) => string;
+  qrSource?: (link: string) => string;
+}>(), { embedded: true });
 const site = useSiteStore();
 
 const loading = ref(false);
@@ -29,6 +34,9 @@ const codes = ref<InviteItem[]>([]);
 const maxUses = ref(1);
 const note = ref('');
 const errorMsg = ref('');
+const qrId = ref('');
+const manualCopy = ref<{ id: string; label: string; text: string } | null>(null);
+const now = ref(Date.now());
 
 const isUnlimited = computed(() => quota.value === null);
 type InvitePage = Awaited<ReturnType<typeof api.listInvites>> & {
@@ -39,7 +47,8 @@ type InvitePage = Awaited<ReturnType<typeof api.listInvites>> & {
 const historyCursor = ref<string | null>(null);
 const allocatable = ref<number | null>(null);
 const activeCount = ref(0);
-const canCreate = computed(() => loaded.value && !loading.value && activeCount.value < 20
+const busy = computed(() => loading.value || creating.value || revokingIds.value.size > 0);
+const canCreate = computed(() => loaded.value && !busy.value && activeCount.value < 20
   && (isUnlimited.value || (allocatable.value ?? 0) > 0));
 const maxAllowedInput = computed(() => (isUnlimited.value ? 100000 : Math.max(1, allocatable.value ?? 1)));
 
@@ -107,7 +116,7 @@ async function handleCreate() {
     remaining.value = res.remaining;
     syncMaxUsesInput();
     note.value = '';
-    site.notify(`已生成邀请码：${res.invite.code}`, 'success');
+    site.notify('已生成邀请码', 'success');
   } catch (err) {
     errorMsg.value = err instanceof ApiError ? err.message : '生成邀请码失败';
   } finally {
@@ -143,37 +152,71 @@ async function handleRevoke(item: InviteItem) {
 }
 
 function buildInviteLink(code: string): string {
+  if (props.makeLink) return props.makeLink(code);
+  // Older hosts only accept invitations in the query string.
   const origin = typeof window !== 'undefined' ? window.location.origin : '';
   return formatUnicodeUrl(`${origin}/?invite=${encodeURIComponent(code)}`);
 }
 
-async function copyCode(code: string) {
+const qrImage = computed(() => {
+  const item = codes.value.find(row => row.id === qrId.value);
+  if (!item || !props.qrSource || statusLabel(item).tone !== 'ok') return '';
   try {
-    await navigator.clipboard.writeText(code);
-    site.notify(`已复制邀请码 ${code}`, 'success');
+    return props.qrSource(buildInviteLink(item.code));
   } catch {
-    site.notify(`邀请码：${code}`, 'info');
+    return '';
   }
-}
+});
 
-async function copyInviteLink(code: string) {
-  const link = buildInviteLink(code);
+async function copyInvite(item: InviteItem, link: boolean) {
+  if (statusLabel(item).tone !== 'ok') return;
+  const text = link ? buildInviteLink(item.code) : item.code;
+  const label = link ? '邀请链接' : '邀请码';
+  manualCopy.value = null;
   try {
-    await navigator.clipboard.writeText(link);
-    site.notify('已复制邀请链接', 'success');
+    await navigator.clipboard.writeText(text);
+    site.notify(`已复制${label}`, 'success');
   } catch {
-    site.notify(link, 'info');
+    manualCopy.value = { id: item.id, label, text };
+    site.notify('请手动复制', 'info');
   }
 }
 
 function statusLabel(item: InviteItem): { text: string; tone: 'ok' | 'muted' | 'danger' } {
   if (item.isRevoked) return { text: '已作废', tone: 'danger' };
-  if (item.expiresAt && new Date(item.expiresAt).getTime() <= Date.now()) {
+  if (item.expiresAt && new Date(item.expiresAt).getTime() <= Math.max(now.value, Date.now())) {
     return { text: '已过期', tone: 'muted' };
   }
   if (item.usedCount >= item.maxUses) return { text: '已用完', tone: 'muted' };
   return { text: '可用', tone: 'ok' };
 }
+
+// The server may have consumed seats since the last refresh. Recheck the quota
+// on expiry, after any in-flight creation, revocation or list request finishes.
+const refreshDue = ref(false);
+watch([refreshDue, busy], ([due, pending]) => {
+  if (!due || pending) return;
+  refreshDue.value = false;
+  void loadInvites();
+});
+
+watch(codes, (rows, _, onCleanup) => {
+  const expiries = rows.filter(item => !item.isRevoked && item.usedCount < item.maxUses)
+    .map(item => Date.parse(item.expiresAt ?? ''));
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  function schedule() {
+    now.value = Date.now();
+    const next = Math.min(...expiries.filter(t => t > now.value));
+    if (Number.isFinite(next)) {
+      timer = setTimeout(() => {
+        schedule();
+        if (now.value >= next) refreshDue.value = true;
+      }, Math.min(next - now.value, 2_147_483_647));
+    }
+  }
+  schedule();
+  onCleanup(() => clearTimeout(timer));
+});
 
 onMounted(() => {
   void loadInvites();
@@ -184,17 +227,15 @@ onMounted(() => {
   <section class="ds-card p-4 sm:p-5 flex flex-col gap-4">
     <div class="flex items-start justify-between gap-3 flex-wrap">
       <div>
-        <h2 class="text-base font-semibold">我的邀请码</h2>
-        <p v-if="loaded" class="text-[0.8125rem] text-[var(--ds-color-text-3)] mt-0.5 tabular-nums">
-          <template v-if="isUnlimited">
-            已邀请 {{ usedCount }} 人
-          </template>
-          <template v-else>
-            已邀请 {{ usedCount }} / {{ quota }} 人<template v-if="remaining !== allocatable"> · 可分配 {{ allocatable }}</template>
-          </template>
+        <component :is="embedded ? 'h2' : 'h1'" class="text-base font-semibold">
+          {{ embedded ? '我的邀请码' : '邀请同学' }}
+        </component>
+        <p v-if="loaded" role="status" class="text-[0.8125rem] text-[var(--ds-color-text-2)] mt-1 tabular-nums">
+          已成功邀请 {{ usedCount }} 人 · {{ isUnlimited ? '名额不限' : `剩余 ${remaining} / ${quota} 个名额` }}
+          <span v-if="!isUnlimited && remaining !== allocatable"> · 可分配 {{ allocatable }} 个</span>
         </p>
       </div>
-      <button type="button" class="ds-btn ds-btn--sm" :disabled="loading" @click="loadInvites()">
+      <button type="button" class="ds-btn ds-btn--sm" :disabled="busy" @click="loadInvites()">
         {{ loading ? '刷新中…' : '刷新' }}
       </button>
     </div>
@@ -211,7 +252,7 @@ onMounted(() => {
           min="1"
           :max="maxAllowedInput"
           class="ds-input tabular-nums"
-          :disabled="!canCreate || creating"
+          :disabled="!canCreate"
           required
         />
       </div>
@@ -227,14 +268,15 @@ onMounted(() => {
           maxlength="64"
           class="ds-input"
           placeholder="备注"
-          :disabled="!canCreate || creating"
+          :disabled="!canCreate"
         />
       </div>
 
-      <button type="submit" class="ds-btn ds-btn--primary" :disabled="!canCreate || creating">
+      <button type="submit" class="ds-btn ds-btn--primary" :disabled="!canCreate">
         {{ creating ? '生成中…' : '生成邀请码' }}
       </button>
     </form>
+    <p v-if="activeCount >= 20" class="text-sm text-[var(--ds-color-text-2)]">有效邀请码已达 20 个上限</p>
 
     <Transition name="ds-expand">
       <p
@@ -282,39 +324,59 @@ onMounted(() => {
             </span>
           </div>
 
-          <div class="flex items-center gap-1.5">
+          <div v-if="statusLabel(item).tone === 'ok'" class="flex flex-wrap items-center gap-1.5">
             <button
               type="button"
               class="ds-btn ds-btn--sm"
-              :disabled="statusLabel(item).tone !== 'ok'"
-              @click="copyCode(item.code)"
+              :disabled="revokingIds.has(item.id)"
+              @click="copyInvite(item, false)"
             >
-              复制
+              复制码
             </button>
             <button
               type="button"
               class="ds-btn ds-btn--sm"
-              :disabled="statusLabel(item).tone !== 'ok'"
-              @click="copyInviteLink(item.code)"
+              :disabled="revokingIds.has(item.id)"
+              @click="copyInvite(item, true)"
             >
               复制链接
             </button>
-            <Transition name="ds-fade">
-              <button
-                v-if="statusLabel(item).tone === 'ok'"
-                type="button"
-                class="ds-btn ds-btn--ghost ds-btn--sm text-[var(--ds-color-danger)]"
-                :disabled="revokingIds.has(item.id)"
-                @click="handleRevoke(item)"
-              >
-                {{ revokingIds.has(item.id) ? '处理中…' : '作废' }}
-              </button>
-            </Transition>
+            <button
+              v-if="qrSource"
+              type="button"
+              class="ds-btn ds-btn--sm"
+              :aria-expanded="qrId === item.id"
+              :disabled="revokingIds.has(item.id)"
+              @click="qrId = qrId === item.id ? '' : item.id"
+            >二维码</button>
+            <button
+              type="button"
+              class="ds-btn ds-btn--ghost ds-btn--sm text-[var(--ds-color-danger)]"
+              :disabled="busy"
+              @click="handleRevoke(item)"
+            >
+              {{ revokingIds.has(item.id) ? '处理中…' : '作废' }}
+            </button>
           </div>
+          <template v-if="statusLabel(item).tone === 'ok'">
+            <input
+              v-if="manualCopy?.id === item.id"
+              class="ds-input w-full"
+              readonly
+              :aria-label="manualCopy.label"
+              :value="manualCopy.text"
+              @focus="($event.target as HTMLInputElement).select()"
+            />
+            <figure v-if="qrId === item.id" class="w-full flex flex-col items-center gap-1.5 text-sm">
+              <img v-if="qrImage" :src="qrImage" class="max-w-full h-auto" alt="邀请注册二维码" />
+              <p v-else role="alert">二维码生成失败</p>
+              <figcaption v-if="qrImage">扫码加入 · 还可邀请 {{ item.maxUses - item.usedCount }} 人</figcaption>
+            </figure>
+          </template>
         </div>
       </TransitionGroup>
     </Transition>
-    <button v-if="historyCursor" type="button" class="ds-btn ds-btn--sm" :disabled="loading" @click="loadInvites(true)">
+    <button v-if="historyCursor" type="button" class="ds-btn ds-btn--sm" :disabled="busy" @click="loadInvites(true)">
       更多历史
     </button>
   </section>

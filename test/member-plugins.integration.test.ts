@@ -36,6 +36,7 @@ async function harness() {
   async function api(path: string, method = 'GET', body?: unknown, actor = 'owner') {
     const res = await app.request(ORIGIN + '/api/' + path, { method,
       headers: { Origin: ORIGIN, 'Content-Type': 'application/json', 'Sec-Fetch-Site': 'same-origin',
+        'EO-Connecting-IP': '203.0.113.24',
         ...(actor && { Cookie: 'cardien_session=test_session_' + actor }) },
       body: body === undefined ? undefined : JSON.stringify(body),
     });
@@ -50,6 +51,33 @@ async function harness() {
 }
 
 describe('member plugin dependencies', () => {
+  it('checks invitations for guests without disclosing the sender or consuming a seat', async () => {
+    const h = await harness();
+    expect((await h.configure({ loginWall: 'hard', requireInviteCode: true })).status).toBe(200);
+    const check = (code: string) => h.api('auth/invites/check', 'POST', { code }, '');
+    const issue = async () => (await h.api('auth/invites', 'POST',
+      { maxUses: 1, expiresInDays: 1 }, 'member')).body.data.invite;
+    const invite = await issue();
+    expect((await check('  ')).status).toBe(400);
+    expect((await check('x'.repeat(129))).status).toBe(400);
+    expect((await check('missing')).body.data).toEqual({ valid: false });
+    expect((await check(invite.code.toLowerCase())).body.data).toEqual({ valid: true });
+    expect((await check(invite.code)).body.data).toEqual({ valid: true });
+    expect((await h.member()).inviteUsedCount).toBe(0);
+    expect((await h.register('accepted', invite.code)).status).toBe(200);
+    expect((await check(invite.code)).body.data).toEqual({ valid: false });
+    expect((await h.member()).inviteUsedCount).toBe(1);
+    const revoked = await issue();
+    expect((await h.api(`auth/invites/${revoked.id}`, 'DELETE', undefined, 'member')).status).toBe(200);
+    expect((await check(revoked.code)).body.data).toEqual({ valid: false });
+    const expired = await issue();
+    h.nextDay();
+    expect((await check(expired.code)).body.data).toEqual({ valid: false });
+    expect((await h.member()).inviteUsedCount).toBe(1);
+    for (let n = 1; n < 30; n++) expect((await check('other')).status).toBe(200);
+    expect((await check('other')).status).toBe(429);
+  });
+
   it('keeps old active invites visible, computes reservations, and pages history without duplicates', async () => {
     const h = await harness();
     await h.db.insert(inviteCodes).values({ id: 'old', code: 'OLDACTIVE', creatorId: 'member',
@@ -119,6 +147,7 @@ describe('member plugin dependencies', () => {
     expect((await h.api('bootstrap')).body.inviteRequired).toBe(false);
     expect((await h.api('auth/invites', 'GET', undefined, 'member')).status).toBe(404);
     expect((await h.api('auth/invites', 'POST', {}, 'member')).status).toBe(404);
+    expect((await h.api('auth/invites/check', 'POST', { code }, '')).status).toBe(404);
     expect((await h.api('auth/invites/' + id, 'DELETE', undefined, 'member')).status).toBe(404);
     expect((await h.register('unused', code)).status).toBe(403);
     expect((await h.register('ordinary')).status).toBe(200);
