@@ -100,8 +100,8 @@ onUnmounted(() => {
 <template>
   <div class="mx-auto max-w-[var(--ds-workspace-width)]">
     <h1 class="sr-only">小工具</h1>
-    <RouterLink to="/toys/christmas" class="ds-card ds-mobile-flat mb-3 flex items-center justify-between px-4 py-4 md:px-6">
-      <strong>🎄 圣诞树留言箱</strong><span class="toy-link">我的圣诞树 <IconSvg name="chevron-right" :size="14" /></span>
+    <RouterLink to="/toys/christmas" class="ds-card ds-mobile-flat mb-3 flex flex-wrap items-center justify-between gap-x-3 px-4 py-2 md:px-6 md:py-3">
+      <strong class="text-[1.0625rem] font-semibold">🎄 圣诞树留言箱</strong><span class="toy-link">我的圣诞树 <IconSvg name="chevron-right" :size="14" /></span>
     </RouterLink>
     <section class="ds-card ds-mobile-flat flex flex-wrap items-center justify-between gap-x-4 gap-y-1 px-4 pb-4 pt-2 md:px-6 md:py-4">
       <div class="flex items-center justify-between gap-4 w-full sm:w-auto">
@@ -118,7 +118,7 @@ onUnmounted(() => {
           maxlength="6"
           aria-label="6 位数字取件码"
           placeholder="6 位取件码"
-          class="ds-input min-w-0 tracking-widest text-center sm:!w-48"
+          class="ds-input min-w-0 tracking-wider tabular-nums text-center sm:!w-48"
         />
         <button type="submit" class="ds-btn ds-btn--primary" :disabled="!/^\d{6}$/.test(quickCode.trim())">
           取件
@@ -174,7 +174,7 @@ onUnmounted(() => {
             placeholder="邀请码"
             class="ds-input min-w-0"
           />
-          <button type="submit" class="ds-btn" :disabled="!quizInviteCode.trim()">进入</button>
+          <button type="submit" class="ds-btn ds-btn--soft" :disabled="!quizInviteCode.trim()">进入</button>
         </form>
         <p v-if="previewLoading" class="toy-empty">加载中…</p>
         <template v-else-if="!previewError">
@@ -205,12 +205,15 @@ onUnmounted(() => {
   border-bottom: 1px solid var(--ds-color-border);
 }
 .toy-heading {
+  flex-wrap: wrap;
+  row-gap: 0;
   padding-bottom: 6px;
   font-size: var(--ds-text-lg);
   font-weight: 600;
 }
 .toy-row {
   padding: 12px 0;
+  font-weight: 500;
 }
 .toy-title {
   display: flex;
@@ -239,6 +242,8 @@ onUnmounted(() => {
 .toy-empty {
   color: var(--ds-color-text-3);
   font-size: var(--ds-text-xs);
+  font-weight: 400;
+  font-variant-numeric: tabular-nums;
   flex-shrink: 0;
 }
 .toy-empty {

@@ -145,7 +145,7 @@ function optionPct(votes: number): number {
     v-if="poll && poll.options?.length"
     class="flex flex-col gap-2.5"
   >
-    <div class="flex items-center justify-between text-[0.75rem] text-[var(--ds-color-text-3)] tabular-nums flex-wrap gap-2">
+    <div class="flex items-center justify-between text-[0.8125rem] text-[var(--ds-color-text-3)] tabular-nums flex-wrap gap-2">
       <span class="text-base font-semibold text-[var(--ds-color-text)] inline-flex items-center gap-1.5 [overflow-wrap:anywhere]">
         <IconSvg name="poll" :size="15" /> {{ poll.question || poll.title || '帖子投票' }}
         <span v-if="poll.multiple" class="ds-badge !h-[18px] !text-[0.6875rem]">多选</span>
@@ -160,11 +160,11 @@ function optionPct(votes: number): number {
       v-for="(opt, idx) in poll.options"
       :key="idx"
       type="button"
-      class="relative w-full min-h-[44px] px-3.5 py-2 rounded-[var(--ds-radius-sm)] border text-left flex items-center justify-between gap-2 overflow-hidden cursor-pointer disabled:cursor-default transition-colors duration-200"
-      :style="{
-        background: 'var(--ds-color-surface)',
-        borderColor: isOptionSelected(idx) ? 'var(--ds-color-brand)' : 'var(--ds-color-border)',
-      }"
+      class="relative w-full min-h-[44px] px-3.5 py-2 rounded-[var(--ds-radius-md)] border text-left flex items-center justify-between gap-2 overflow-hidden cursor-pointer disabled:cursor-default transition-colors duration-200 enabled:hover:border-[var(--ds-color-brand)]"
+      :class="isOptionSelected(idx)
+        ? 'border-[var(--ds-color-brand)] font-medium'
+        : 'border-transparent'"
+      :style="{ background: !pollShowResults && isOptionSelected(idx) ? 'var(--ds-color-brand-soft)' : 'var(--ds-color-surface-soft)' }"
       :aria-pressed="poll.multiple ? isOptionSelected(idx) : undefined"
       :disabled="votingIdx !== null || pollShowResults"
       @click="onVote(idx)"
@@ -176,14 +176,14 @@ function optionPct(votes: number): number {
           background: isOptionSelected(idx) ? 'var(--ds-color-brand-soft)' : 'var(--ds-color-surface-sink)',
         }"
       />
-      <span class="relative z-10 text-[0.875rem] min-w-0 break-words text-left flex items-center gap-2">
+      <span class="relative z-10 text-[0.875rem] min-w-0 [overflow-wrap:anywhere] text-left flex items-center gap-2">
         <IconSvg v-if="poll.multiple && !pollShowResults && isOptionSelected(idx)" name="check" :size="14" class="text-[var(--ds-color-brand)]" />
         {{ opt.text || opt.label }}
       </span>
       <Transition name="ds-fade">
         <span
           v-if="pollShowResults"
-          class="relative z-10 text-[0.75rem] font-semibold tabular-nums shrink-0"
+          class="relative z-10 text-[0.8125rem] font-medium tabular-nums shrink-0"
         >
           {{ Number(opt.votes ?? opt.count ?? 0) }} 票 ({{ optionPct(Number(opt.votes ?? opt.count ?? 0)) }}%)
         </span>

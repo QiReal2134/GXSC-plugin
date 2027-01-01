@@ -325,13 +325,13 @@ onUnmounted(() => {
       <div class="flex items-center gap-1 md:gap-3">
         <RouterLink :to="routeCode || isCreateMode ? '/toys/ama' : '/toys'" class="ds-btn ds-btn--ghost ds-btn--sm">
           <IconSvg name="back" :size="16" />
-          <span>{{ routeCode || isCreateMode ? '全部挑战' : '小工具' }}</span>
+          <span class="max-[380px]:sr-only">{{ routeCode || isCreateMode ? '全部挑战' : '小工具' }}</span>
         </RouterLink>
         <h1 class="text-lg md:text-xl font-semibold text-[var(--ds-color-text)] m-0">
           真心话挑战
         </h1>
       </div>
-      <button v-if="!isCreateMode" type="button" class="ds-btn ds-btn--primary ds-btn--sm" @click="startCreate">
+      <button v-if="!isCreateMode" type="button" class="ds-btn ds-btn--sm" :class="routeCode ? 'ds-btn--soft' : 'ds-btn--primary'" @click="startCreate">
         <IconSvg name="plus" :size="15" />
         <span>发起挑战</span>
       </button>
@@ -396,7 +396,7 @@ onUnmounted(() => {
                   {{ challenge.authorName }} · 已答 {{ challenge.answeredCount }}/{{ challenge.questionCount }}
                 </div>
               </div>
-              <button type="button" class="ds-btn ds-btn--sm" @click="copyShareLink">
+              <button type="button" class="ds-btn ds-btn--soft ds-btn--sm" @click="copyShareLink">
                 <IconSvg name="share" :size="14" />
                 <span>复制链接</span>
               </button>
@@ -452,13 +452,13 @@ onUnmounted(() => {
                 :key="pq.id"
                 class="py-4 space-y-2.5"
               >
-                <div class="flex items-start justify-between gap-2">
+                <div class="flex items-center justify-between gap-2">
                   <div class="text-[0.9375rem] font-medium text-[var(--ds-color-text)]">
                     {{ pq.content }}
                   </div>
                   <button
                     type="button"
-                    class="text-[0.75rem] text-[var(--ds-color-text-3)] hover:text-[var(--ds-color-danger)] shrink-0"
+                    class="ds-btn ds-btn--ghost ds-btn--sm hover:!text-[var(--ds-color-danger)] shrink-0"
                     :disabled="!!deletingId || replyingId === pq.id"
                     @click="removeQuestion(pq.id, pq.content)"
                   >
@@ -477,7 +477,7 @@ onUnmounted(() => {
                   />
                   <button
                     type="button"
-                    class="ds-btn ds-btn--primary ds-btn--sm shrink-0"
+                    class="ds-btn ds-btn--soft shrink-0"
                     :disabled="deletingId === pq.id || !!replyingId || !(replyDrafts[pq.id] || '').trim()"
                     @click="submitAnswer(pq.id)"
                   >
@@ -502,21 +502,21 @@ onUnmounted(() => {
                 :key="aq.id"
                 class="py-4 space-y-2"
               >
-                <div class="flex items-start justify-between gap-2">
+                <div class="flex items-center justify-between gap-2">
                   <div class="text-[0.9375rem] font-medium text-[var(--ds-color-text)]">
                     {{ aq.content }}
                   </div>
                   <button
                     v-if="isOwner"
                     type="button"
-                    class="text-[0.75rem] text-[var(--ds-color-text-3)] hover:text-[var(--ds-color-danger)] shrink-0"
+                    class="ds-btn ds-btn--ghost ds-btn--sm hover:!text-[var(--ds-color-danger)] shrink-0"
                     :disabled="!!deletingId"
                     @click="removeQuestion(aq.id, aq.content)"
                   >
                     删除
                   </button>
                 </div>
-                <div class="text-[0.9375rem] text-[var(--ds-color-text-2)] pl-3 border-l-2 border-[var(--ds-color-brand)]">
+                <div class="text-[0.9375rem] leading-relaxed text-[var(--ds-color-text-2)] px-3 py-2 rounded-[var(--ds-radius-sm)] bg-[var(--ds-color-surface-soft)]">
                   {{ aq.answer }}
                 </div>
                 <div class="text-[0.75rem] text-[var(--ds-color-text-3)]">

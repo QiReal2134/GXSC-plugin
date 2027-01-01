@@ -17,13 +17,13 @@ const navLabel = computed(() => {
   <nav
     v-if="visibleLinks.length"
     :aria-label="navLabel"
-    class="flex md:hidden items-center gap-1 -mr-2 text-sm text-[var(--ds-color-muted)]"
+    class="flex md:hidden items-center gap-1 -mr-2 text-sm font-medium text-[var(--ds-color-text-2)]"
   >
     <RouterLink
       v-for="link in visibleLinks"
       :key="link.id"
       :to="link.to"
-      class="inline-flex min-h-11 items-center gap-1 px-2 whitespace-nowrap hover:text-[var(--ds-color-brand-text)] active:text-[var(--ds-color-brand-text)]"
+      class="inline-flex min-h-11 items-center gap-1 px-2 rounded-[var(--ds-radius-sm)] whitespace-nowrap hover:bg-[var(--ds-color-surface-soft)] active:text-[var(--ds-color-brand-text)]"
     >
       <IconSvg :name="link.icon" :size="17" />
       {{ link.label }}

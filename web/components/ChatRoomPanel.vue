@@ -563,7 +563,7 @@ onUnmounted(() => {
       <button
         v-if="props.showBack"
         type="button"
-        class="flex items-center justify-center w-11 h-11 -ml-3 -mr-2 shrink-0 cursor-pointer"
+        class="ds-btn ds-btn--ghost !size-11 !p-0 -ml-3 -mr-2 shrink-0"
         aria-label="返回会话列表"
         @click="emit('back')"
       >
@@ -636,7 +636,7 @@ onUnmounted(() => {
                 >
                   <button
                     type="button"
-                    class="chat-more w-11 h-11 flex items-center justify-center text-[var(--ds-color-text-3)] cursor-pointer"
+                    class="chat-more ds-btn ds-btn--ghost !size-11 !p-0"
                     :aria-expanded="actionId === msg.id"
                     aria-label="消息操作"
                     @click="actionId = actionId === msg.id ? null : msg.id"
@@ -645,7 +645,7 @@ onUnmounted(() => {
                   </button>
                   <div
                     v-if="actionId === msg.id"
-                    class="ds-popover absolute z-10 top-0 right-full flex items-center rounded-[var(--ds-radius-md)]"
+                    class="ds-popover absolute z-10 top-0 right-full flex items-center gap-0.5 p-1 rounded-[var(--ds-radius-md)]"
                     role="group"
                     aria-label="消息操作"
                     @click="actionId = null"
@@ -673,7 +673,7 @@ onUnmounted(() => {
         </TransitionGroup>
         <div v-if="browsingHistory" class="flex justify-center gap-2 shrink-0">
           <button type="button" class="ds-btn ds-btn--ghost ds-btn--sm" :disabled="loadingOlder || loadingNewer" @click="loadNewerMessages">较新消息</button>
-          <button type="button" class="ds-btn ds-btn--ghost ds-btn--sm" @click="loadInitialMessages">回到最新</button>
+          <button type="button" class="ds-btn ds-btn--soft ds-btn--sm" @click="loadInitialMessages">回到最新</button>
         </div>
       </div>
 
@@ -702,7 +702,7 @@ onUnmounted(() => {
           </span>
           <button
             type="button"
-            class="w-11 h-11 shrink-0 rounded-full inline-flex items-center justify-center border-0 bg-transparent cursor-pointer text-[var(--ds-color-text-3)] hover:bg-[var(--ds-color-surface-soft)] hover:text-[var(--ds-color-text)] transition-colors"
+            class="ds-btn ds-btn--ghost !size-11 !p-0 shrink-0"
             aria-label="取消引用"
             @click="replyTarget = null"
           >
@@ -760,14 +760,20 @@ onUnmounted(() => {
 
 <style scoped>
 .chat-action {
-  min-height: 44px;
-  padding: 0 14px;
+  min-height: 32px;
+  padding: 0 12px;
+  border-radius: var(--ds-radius-sm);
   font-size: var(--ds-text-sm);
+  font-weight: 500;
   white-space: nowrap;
   cursor: pointer;
 }
-.chat-action:hover {
+.chat-action:hover,
+.chat-more[aria-expanded="true"] {
   background: var(--ds-color-surface-soft);
+}
+@media (max-width: 767px) {
+  .chat-action { min-height: 44px; }
 }
 
 @media (hover: hover) and (pointer: fine) {

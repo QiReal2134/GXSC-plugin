@@ -437,13 +437,13 @@ onUnmounted(() => {
       <div class="flex items-center gap-1 md:gap-3">
         <RouterLink :to="routeCode || isCreateMode ? '/toys/quiz' : '/toys'" class="ds-btn ds-btn--ghost ds-btn--sm">
           <IconSvg name="back" :size="16" />
-          <span>{{ routeCode || isCreateMode ? '全部考验' : '小工具' }}</span>
+          <span class="max-[380px]:sr-only">{{ routeCode || isCreateMode ? '全部考验' : '小工具' }}</span>
         </RouterLink>
         <h1 class="text-lg md:text-xl font-semibold text-[var(--ds-color-text)] m-0">
           默契考验
         </h1>
       </div>
-      <button v-if="!isCreateMode" type="button" class="ds-btn ds-btn--primary ds-btn--sm" @click="startCreate">
+      <button v-if="!isCreateMode" type="button" class="ds-btn ds-btn--sm" :class="routeCode ? 'ds-btn--soft' : 'ds-btn--primary'" @click="startCreate">
         <IconSvg name="plus" :size="15" />
         <span>出题</span>
       </button>
@@ -461,7 +461,7 @@ onUnmounted(() => {
             :max="TOY_QUIZ_QUESTION_COUNT"
           />
         </div>
-        <button type="button" class="ds-btn ds-btn--sm" @click="fillSampleQuestions">
+        <button type="button" class="ds-btn ds-btn--soft ds-btn--sm" @click="fillSampleQuestions">
           填入示例题库
         </button>
       </div>
@@ -497,8 +497,8 @@ onUnmounted(() => {
             <div
               v-for="(_, oIdx) in q.options"
               :key="oIdx"
-              class="flex items-center gap-2 px-3 min-h-11 rounded-[var(--ds-radius-sm)] border border-[var(--ds-color-border)] focus-within:border-[var(--ds-color-focus)]"
-              :class="{ 'bg-[var(--ds-color-brand-soft)]': q.correctIndex === oIdx }"
+              class="flex items-center gap-2 px-3 min-h-11 rounded-[var(--ds-radius-sm)] border border-transparent focus-within:border-[var(--ds-color-focus)]"
+              :class="q.correctIndex === oIdx ? 'bg-[var(--ds-color-brand-soft)]' : 'bg-[var(--ds-color-surface-soft)]'"
             >
               <input
                 v-model="q.correctIndex" @change="clearError"
@@ -514,7 +514,7 @@ onUnmounted(() => {
                 maxlength="60"
                 :aria-label="`第 ${idx + 1} 题选项 ${String.fromCharCode(65 + oIdx)}`"
                 :placeholder="`选项 ${String.fromCharCode(65 + oIdx)}`"
-                class="min-w-0 w-full py-2 bg-transparent outline-none text-[0.875rem] text-[var(--ds-color-text)]"
+                class="min-w-0 w-full py-2 bg-transparent outline-none text-base md:text-sm text-[var(--ds-color-text)]"
               />
             </div>
           </div>
@@ -546,7 +546,7 @@ onUnmounted(() => {
         <!-- 左侧答题区 -->
         <div class="lg:col-span-2 min-w-0 ds-card ds-mobile-flat px-4 pb-5 md:p-6 space-y-5">
           <div class="flex flex-wrap items-start justify-between gap-3 pb-4 border-b border-[var(--ds-color-border)]">
-            <div class="min-w-0 flex-[1_1_260px]">
+            <div class="min-w-0 flex-[1_1_160px]">
               <form v-if="editingTitle" class="flex flex-wrap items-center gap-2" @submit.prevent="saveTitle">
                 <input
                   v-model="titleDraft"
@@ -557,12 +557,12 @@ onUnmounted(() => {
                   class="ds-input flex-1 min-w-[180px]"
                   :disabled="savingTitle"
                 />
-                <button type="submit" class="ds-btn ds-btn--primary ds-btn--sm" :disabled="savingTitle">
+                <button type="submit" class="ds-btn ds-btn--primary" :disabled="savingTitle">
                   {{ savingTitle ? '保存中…' : '保存' }}
                 </button>
                 <button
                   type="button"
-                  class="ds-btn ds-btn--ghost ds-btn--sm"
+                  class="ds-btn ds-btn--ghost"
                   :disabled="savingTitle"
                   @click="editingTitle = false"
                 >
@@ -588,7 +588,7 @@ onUnmounted(() => {
               >
                 编辑标题
               </button>
-              <button type="button" class="ds-btn ds-btn--sm" @click="copyShareLink">
+              <button type="button" class="ds-btn ds-btn--soft ds-btn--sm" @click="copyShareLink">
                 <IconSvg name="share" :size="14" />
                 <span>复制链接</span>
               </button>
@@ -634,7 +634,7 @@ onUnmounted(() => {
               </div>
             </div>
 
-            <button type="button" class="ds-btn w-full" @click="loadQuiz(currentQuiz.code)">
+            <button type="button" class="ds-btn ds-btn--soft w-full" @click="loadQuiz(currentQuiz.code)">
               再测一次
             </button>
           </div>
@@ -651,7 +651,7 @@ onUnmounted(() => {
               :key="idx"
               class="space-y-3"
             >
-              <div class="text-[0.9375rem] font-medium text-[var(--ds-color-text)]">
+              <div class="text-base font-semibold text-[var(--ds-color-text)]">
                 {{ idx + 1 }}. {{ q.prompt }}
               </div>
               <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
@@ -662,7 +662,7 @@ onUnmounted(() => {
                   :class="
                     chosenAnswers[idx] === oIdx
                       ? 'border-[var(--ds-color-brand)] bg-[var(--ds-color-brand-soft)] text-[var(--ds-color-text)]'
-                      : 'border-[var(--ds-color-border)] bg-[var(--ds-color-surface)] text-[var(--ds-color-text-2)]'
+                      : 'border-transparent bg-[var(--ds-color-surface-soft)] text-[var(--ds-color-text-2)]'
                   "
                 >
                   <input
@@ -733,7 +733,7 @@ onUnmounted(() => {
               placeholder="邀请码"
               class="ds-input min-w-0 w-full sm:!w-48 font-mono"
             />
-            <button type="submit" class="ds-btn ds-btn--primary shrink-0" :disabled="!inviteCodeInput.trim()">
+            <button type="submit" class="ds-btn ds-btn--soft shrink-0" :disabled="!inviteCodeInput.trim()">
               进入
             </button>
           </form>

@@ -202,50 +202,32 @@ watch(
       <div class="flex items-center gap-1 md:gap-3">
         <RouterLink to="/toys" class="ds-btn ds-btn--ghost ds-btn--sm">
           <IconSvg name="back" :size="16" />
-          <span>小工具</span>
+          <span class="max-[380px]:sr-only">小工具</span>
         </RouterLink>
-        <h1 class="text-[1.25rem] font-semibold text-[var(--ds-color-text)] m-0">
+        <h1 class="text-lg md:text-xl font-semibold text-[var(--ds-color-text)] m-0">
           极速快传
         </h1>
       </div>
-      <div class="inline-flex gap-3 lg:hidden">
+      <div role="group" aria-label="快传方式" class="ds-segment inline-flex gap-0.5 rounded-[var(--ds-radius-md)] bg-[var(--ds-color-surface-soft)] p-1 lg:!hidden">
         <button
+          v-for="(label, key) in { send: '发送', receive: '取件' }"
+          :key="key"
           type="button"
-          :aria-pressed="activeTab === 'send'"
-          class="flex-1 whitespace-nowrap px-1 py-3 text-sm transition-colors border-b-2 border-transparent aria-pressed:border-[var(--ds-color-indicator)]"
-          :class="
-            activeTab === 'send'
-              ? 'text-[var(--ds-color-brand-text)] font-semibold'
-              : 'text-[var(--ds-color-text-3)]'
-          "
-          @click="activeTab = 'send'"
-        >
-          发送
-        </button>
-        <button
-          type="button"
-          :aria-pressed="activeTab === 'receive'"
-          class="flex-1 whitespace-nowrap px-1 py-3 text-sm transition-colors border-b-2 border-transparent aria-pressed:border-[var(--ds-color-indicator)]"
-          :class="
-            activeTab === 'receive'
-              ? 'text-[var(--ds-color-brand-text)] font-semibold'
-              : 'text-[var(--ds-color-text-3)]'
-          "
-          @click="activeTab = 'receive'"
-        >
-          取件
-        </button>
+          :aria-pressed="activeTab === key"
+          class="cursor-pointer min-h-11 md:min-h-8 px-2 text-sm rounded-[var(--ds-radius-sm)] text-[var(--ds-color-text-2)] aria-pressed:font-semibold aria-pressed:text-[var(--ds-color-brand-text)] aria-pressed:bg-[var(--ds-color-surface)]"
+          @click="activeTab = key"
+        >{{ label }}</button>
       </div>
     </div>
 
     <!-- 发送面板 -->
     <section class="ds-card ds-mobile-flat min-w-0 px-4 pb-5 md:p-6 space-y-4" :class="{ 'hidden lg:block': activeTab !== 'send' }">
-      <h2 class="hidden lg:flex items-center gap-2 font-semibold">
+      <h2 class="hidden lg:flex items-center gap-2 text-base font-semibold">
         <IconSvg name="upload" :size="18" class="text-[var(--ds-color-brand-text)]" /> 发送
       </h2>
       <div v-if="createdResult" class="py-5 text-center space-y-3" role="status">
         <div class="text-[0.8125rem] text-[var(--ds-color-text-3)]">6 位取件码</div>
-        <div class="text-[2.25rem] font-bold tracking-[0.25em] font-mono text-[var(--ds-color-brand)]">
+        <div class="text-[2rem] font-semibold tracking-[0.14em] tabular-nums text-[var(--ds-color-brand-text)]">
           {{ createdResult.code }}
         </div>
         <div class="text-[0.8125rem] text-[var(--ds-color-text-3)]">
@@ -262,7 +244,7 @@ watch(
           </button>
           <button
             type="button"
-            class="ds-btn ds-btn--sm"
+            class="ds-btn ds-btn--soft ds-btn--sm"
             @click="copyText(createdShareUrl, '直达链接已复制', 'send')"
           >
             <IconSvg name="share" :size="15" />
@@ -311,7 +293,7 @@ watch(
             />
             <button
               type="button"
-              class="ds-btn ds-btn--sm"
+              class="ds-btn ds-btn--soft ds-btn--sm"
               @click="fileInputRef?.click()"
             >
               <IconSvg name="upload" :size="15" />
@@ -320,7 +302,7 @@ watch(
             <span v-if="selectedFile" class="min-w-0 max-w-full text-[0.875rem] text-[var(--ds-color-text-2)] flex items-center gap-2">
               <span class="truncate">{{ selectedFile.name }}</span>
               <span class="shrink-0 text-[var(--ds-color-text-3)]">{{ formatSize(selectedFile.size) }}</span>
-              <button type="button" class="shrink-0 text-[var(--ds-color-danger)] hover:underline" @click="clearFile">
+              <button type="button" class="ds-btn ds-btn--ghost ds-btn--sm shrink-0 !text-[var(--ds-color-danger)]" @click="clearFile">
                 移除
               </button>
             </span>
@@ -333,7 +315,7 @@ watch(
         <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-2 border-t border-[var(--ds-color-border)]">
           <div class="flex items-center gap-2">
             <label for="transfer-ttl" class="shrink-0 text-[0.8125rem] text-[var(--ds-color-text-3)]">有效期</label>
-            <select id="transfer-ttl" v-model="ttlMinutes" class="ds-input h-9 text-[0.875rem]">
+            <select id="transfer-ttl" v-model="ttlMinutes" class="ds-select !w-auto">
               <option :value="10">10 分钟</option>
               <option :value="60">1 小时</option>
               <option :value="1440">24 小时</option>
@@ -352,7 +334,7 @@ watch(
 
     <!-- 取件面板 -->
     <section class="ds-card ds-mobile-flat min-w-0 px-4 pb-5 md:p-6 space-y-4" :class="{ 'hidden lg:block': activeTab !== 'receive' }">
-      <h2 class="hidden lg:flex items-center gap-2 font-semibold">
+      <h2 class="hidden lg:flex items-center gap-2 text-base font-semibold">
         <IconSvg name="download" :size="18" class="text-[var(--ds-color-brand-text)]" /> 取件
       </h2>
       <form class="flex items-center gap-2" @submit.prevent="fetchByCode()">
@@ -363,9 +345,9 @@ watch(
           maxlength="6"
           aria-label="6 位数字取件码"
           placeholder="6 位取件码"
-          class="ds-input min-w-0 flex-1 font-mono tracking-widest text-center text-[1.125rem]"
+          class="ds-input min-w-0 flex-1 tabular-nums tracking-wider text-center"
         />
-        <button type="submit" class="ds-btn ds-btn--primary" :disabled="loadingLookup">
+        <button type="submit" class="ds-btn" :class="fetchedItem ? 'ds-btn--soft' : 'ds-btn--primary'" :disabled="loadingLookup">
           {{ loadingLookup ? '查询中…' : '提取' }}
         </button>
       </form>
@@ -385,7 +367,7 @@ watch(
             <span class="text-[0.875rem] font-medium text-[var(--ds-color-text-2)]">文字 / 代码</span>
             <button
               type="button"
-              class="ds-btn ds-btn--sm"
+              class="ds-btn ds-btn--ghost ds-btn--sm"
               @click="copyText(fetchedItem.textContent!, '内容已复制', 'receive')"
             >
               <IconSvg name="copy" :size="14" />

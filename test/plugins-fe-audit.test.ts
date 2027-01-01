@@ -36,6 +36,10 @@ async function mountRoute(view: Component, path: string, pattern = '/:pathMatch(
   app = createApp(RouterView);
   app.use(pinia).use(router);
   app.component('t-card', { template: '<div><slot /></div>' });
+  app.component('t-table', {
+    props: ['data'],
+    template: '<div><div v-for="row in data" :key="row.id"><slot name="name" :row="row" /><slot name="ops" :row="row" /></div></div>',
+  });
   app.component('t-alert', { props: ['message'], template: '<div role="alert">{{ message }}<slot name="operation" /></div>' });
   app.component('t-input', {
     props: ['modelValue'],
@@ -48,7 +52,10 @@ async function mountRoute(view: Component, path: string, pattern = '/:pathMatch(
     emits: ['click'],
     template: '<button type="button" :disabled="disabled" @click="$emit(\'click\')"><slot /></button>',
   });
-  app.component('AdminDialog', { template: '<div />' });
+  app.component('t-dialog', {
+    props: ['visible'],
+    template: '<div v-if="visible"><slot /><slot name="footer" /></div>',
+  });
   useAuthStore(pinia).applySessionUser({
     id: 'user-a',
     name: 'Alice',

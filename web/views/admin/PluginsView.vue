@@ -102,24 +102,20 @@ async function togglePlugin(id: PluginId, next: boolean) {
 }
 .plugins-header h2 {
   margin: 0;
-  font-size: 1rem;
+  font-size: var(--ds-text-lg);
   font-weight: 600;
   color: var(--ds-color-text);
 }
 .plugins-group {
-  padding: 9px 20px;
+  padding: 10px 20px;
   background: var(--ds-color-surface-soft);
   color: var(--ds-color-text-2);
-  font-size: 0.8125rem;
+  font-size: var(--ds-text-sm);
   font-weight: 600;
 }
 .plugins-count {
-  font-size: 0.75rem;
-  font-weight: 500;
-  padding: 2px 8px;
-  border-radius: var(--ds-radius-sm);
-  background: var(--ds-color-surface-soft);
-  color: var(--ds-color-text-2);
+  font-size: var(--ds-text-xs);
+  color: var(--ds-color-text-3);
 }
 .plugins-list {
   list-style: none;
@@ -139,11 +135,11 @@ async function togglePlugin(id: PluginId, next: boolean) {
 .plugin-row:nth-child(odd) {
   border-right: 1px solid var(--ds-color-border);
 }
-.plugin-row:nth-last-child(-n + 2) {
+.plugin-row:last-child, .plugin-row:nth-last-child(2):nth-child(odd) {
   border-bottom: 0;
 }
 .plugin-name {
-  font-size: 0.875rem;
+  font-size: var(--ds-text-sm);
   font-weight: 500;
   color: var(--ds-color-text);
   min-width: 0;
@@ -155,11 +151,11 @@ async function togglePlugin(id: PluginId, next: boolean) {
   flex-shrink: 0;
 }
 .plugin-status {
-  font-size: 0.75rem;
+  font-size: var(--ds-text-xs);
   color: var(--ds-color-text-3);
 }
 .plugin-status.is-enabled {
-  color: var(--td-success-color, var(--ds-color-brand-text));
+  color: var(--ds-color-success);
 }
 @container (max-width: 640px) {
   .plugins-header {
@@ -175,11 +171,8 @@ async function togglePlugin(id: PluginId, next: boolean) {
   .plugin-row:nth-child(odd) {
     border-right: 0;
   }
-  .plugin-row:nth-last-child(-n + 2) {
+  .plugin-row:nth-last-child(2):nth-child(odd) {
     border-bottom: 1px solid var(--ds-color-border);
-  }
-  .plugin-row:last-child {
-    border-bottom: 0;
   }
 }
 </style>

@@ -270,19 +270,17 @@ onUnmounted(() => {
 
 <template>
   <section class="ds-card p-4 sm:p-5 flex flex-col gap-4">
-    <div class="flex items-start justify-between gap-3 flex-wrap">
-      <div>
-        <component :is="embedded ? 'h2' : 'h1'" class="text-base font-semibold">
-          {{ embedded ? '我的邀请码' : '邀请同学' }}
-        </component>
-        <p v-if="loaded" role="status" class="text-[0.8125rem] text-[var(--ds-color-text-2)] mt-1 tabular-nums">
-          已成功邀请 {{ usedCount }} 人 · {{ isUnlimited ? '名额不限' : `剩余 ${remaining} / ${quota} 个名额` }}
-          <span v-if="!isUnlimited && remaining !== allocatable"> · 可分配 {{ allocatable }} 个</span>
-        </p>
-      </div>
-      <button type="button" class="ds-btn ds-btn--sm" :disabled="busy" @click="loadInvites()">
+    <div class="grid grid-cols-[1fr_auto] items-center gap-x-3">
+      <component :is="embedded ? 'h2' : 'h1'" class="font-semibold" :class="embedded ? 'text-base' : 'text-lg md:text-xl'">
+        {{ embedded ? '我的邀请码' : '邀请同学' }}
+      </component>
+      <button type="button" class="ds-btn ds-btn--ghost ds-btn--sm" :disabled="busy" @click="loadInvites()">
         {{ loading ? '刷新中…' : '刷新' }}
       </button>
+      <p v-if="loaded" role="status" class="col-span-2 text-[0.8125rem] text-[var(--ds-color-text-2)] tabular-nums">
+        已成功邀请 {{ usedCount }} 人 · {{ isUnlimited ? '名额不限' : `剩余 ${remaining} / ${quota} 个名额` }}
+        <span v-if="!isUnlimited && remaining !== allocatable"> · 可分配 {{ allocatable }} 个</span>
+      </p>
     </div>
 
     <form class="grid grid-cols-1 sm:grid-cols-[130px_1fr_auto] gap-2.5 items-end" @submit.prevent="handleCreate">
@@ -339,17 +337,17 @@ onUnmounted(() => {
         暂未生成邀请码
       </div>
 
-      <TransitionGroup v-else key="inv-list" name="ds-list" tag="div" class="flex flex-col divide-y divide-[var(--ds-color-border)] relative">
+      <TransitionGroup v-else key="inv-list" name="ds-list" tag="div" class="flex flex-col divide-y border-t border-[var(--ds-color-border)] divide-[var(--ds-color-border)] relative">
         <div
           v-for="item in codes"
           :key="item.id"
-          class="py-2.5 flex items-center justify-between gap-3 flex-wrap"
+          class="py-3 flex items-center justify-between gap-2 flex-wrap"
         >
           <div class="flex items-center gap-2.5 flex-wrap min-w-0">
-            <code class="px-2 py-1 rounded-[var(--ds-radius-sm)] text-[0.875rem] font-mono font-semibold tracking-wider" style="background: var(--ds-color-surface-sink)">
+            <code class="text-[0.9375rem] font-mono font-semibold tracking-wider [overflow-wrap:anywhere]">
               {{ item.code }}
             </code>
-            <span class="text-[0.75rem] text-[var(--ds-color-text-3)] tabular-nums">
+            <span class="text-[0.8125rem] text-[var(--ds-color-text-3)] tabular-nums">
               {{ item.usedCount }} / {{ item.maxUses }} 人
             </span>
             <span
@@ -364,15 +362,15 @@ onUnmounted(() => {
             >
               {{ statusLabel(item).text }}
             </span>
-            <span v-if="item.note" class="text-[0.75rem] text-[var(--ds-color-text-2)] truncate max-w-[200px]">
+            <span v-if="item.note" class="text-[0.8125rem] text-[var(--ds-color-text-2)] truncate max-w-[200px]">
               {{ item.note }}
             </span>
           </div>
 
-          <div v-if="statusLabel(item).tone === 'ok'" class="flex flex-wrap items-center gap-1.5">
+          <div v-if="statusLabel(item).tone === 'ok'" role="group" :aria-label="`邀请码 ${item.code}`" class="invite-actions">
             <button
               type="button"
-              class="ds-btn ds-btn--sm"
+              class="ds-btn ds-btn--ghost ds-btn--sm"
               :disabled="revokingIds.has(item.id)"
               @click="copyInvite(item, false)"
             >
@@ -380,7 +378,7 @@ onUnmounted(() => {
             </button>
             <button
               type="button"
-              class="ds-btn ds-btn--sm"
+              class="ds-btn ds-btn--ghost ds-btn--sm"
               :disabled="revokingIds.has(item.id)"
               @click="copyInvite(item, true)"
             >
@@ -389,14 +387,14 @@ onUnmounted(() => {
             <button
               v-if="qrSource"
               type="button"
-              class="ds-btn ds-btn--sm"
+              class="ds-btn ds-btn--ghost ds-btn--sm"
               :aria-expanded="qrId === item.id"
               :disabled="revokingIds.has(item.id)"
               @click="qrId = qrId === item.id ? '' : item.id"
             >二维码</button>
             <button
               type="button"
-              class="ds-btn ds-btn--ghost ds-btn--sm text-[var(--ds-color-danger)]"
+              class="ds-btn ds-btn--ghost ds-btn--sm revoke-invite"
               :disabled="busy"
               @click="handleRevoke(item)"
             >
@@ -421,8 +419,50 @@ onUnmounted(() => {
         </div>
       </TransitionGroup>
     </Transition>
-    <button v-if="historyCursor" type="button" class="ds-btn ds-btn--sm" :disabled="busy" @click="loadInvites(true)">
+    <button v-if="historyCursor" type="button" class="ds-btn ds-btn--ghost ds-btn--sm self-center" :disabled="busy" @click="loadInvites(true)">
       更多历史
     </button>
   </section>
 </template>
+
+<style scoped>
+.invite-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px;
+  padding: 3px;
+  border-radius: var(--ds-radius-md);
+  background: var(--ds-color-surface-soft);
+}
+.invite-actions .ds-btn {
+  flex: auto;
+  padding-inline: 7px;
+  color: var(--ds-color-text-2);
+}
+.invite-actions .ds-btn:hover:not(:disabled),
+.invite-actions [aria-expanded="true"] {
+  background: var(--ds-color-surface);
+  color: var(--ds-color-brand-text);
+}
+.invite-actions [aria-expanded="true"] { box-shadow: inset 0 0 0 1px var(--ds-color-border); }
+.invite-actions .revoke-invite {
+  position: relative;
+  margin-inline-start: 6px;
+  color: var(--ds-color-danger);
+}
+.revoke-invite::before {
+  content: '';
+  position: absolute;
+  left: -5px;
+  height: 16px;
+  border-left: 1px solid var(--ds-color-border-hover);
+}
+.invite-actions .revoke-invite:hover:not(:disabled) {
+  color: var(--ds-color-danger);
+  background: var(--ds-color-danger-soft);
+}
+@media (max-width: 767px) {
+  .invite-actions { width: 100%; }
+}
+</style>

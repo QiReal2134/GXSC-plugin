@@ -28,12 +28,12 @@ function removePollOption(idx: number) {
 
 <template>
   <div class="flex flex-col gap-2">
-    <div class="flex items-center gap-4 flex-wrap">
-      <label class="inline-flex items-center gap-1.5 text-sm">
+    <div class="flex items-center justify-between gap-2 flex-wrap px-2 py-1 rounded-[var(--ds-radius-md)] bg-[var(--ds-color-surface-soft)]">
+      <label class="inline-flex items-center min-h-11 md:min-h-8 gap-2 px-1 text-sm font-medium text-[var(--ds-color-text-2)] cursor-pointer">
         <input v-model="pollMultiple" type="checkbox" class="accent-[var(--ds-color-brand)]" />
         多选
       </label>
-      <select v-model="pollExpireHours" class="ds-select !w-auto !py-1 !text-[0.8125rem]" aria-label="投票有效期">
+      <select v-model="pollExpireHours" class="ds-select !w-auto !py-1 md:!h-8 md:!text-[0.8125rem]" aria-label="投票有效期">
         <option value="">不限期</option>
         <option value="24">24 小时</option>
         <option value="72">3 天</option>
@@ -49,7 +49,7 @@ function removePollOption(idx: number) {
             v-model="pollOptions[idx]" v-bind="field('compose-option-' + idx)"
             type="text"
             maxlength="60"
-            class="ds-input"
+            class="ds-input min-w-0"
             :aria-label="`投票选项 ${idx + 1}`"
             :placeholder="`选项 ${idx + 1}`"
           />
@@ -57,8 +57,8 @@ function removePollOption(idx: number) {
             <button
               v-if="pollOptions.length > MIN_POLL_OPTIONS"
               type="button"
-              class="ds-btn ds-btn--ghost ds-btn--sm !px-2"
-              aria-label="删除选项"
+              class="ds-btn ds-btn--ghost ds-btn--sm shrink-0 !px-2"
+              :aria-label="`删除选项 ${idx + 1}`"
               @click="removePollOption(idx)"
             >
               <IconSvg name="trash" :size="15" />
@@ -71,7 +71,7 @@ function removePollOption(idx: number) {
         <button
           v-if="pollOptions.length < MAX_POLL_OPTIONS"
           type="button"
-          class="ds-btn ds-btn--sm self-start"
+          class="ds-btn ds-btn--soft ds-btn--sm self-start"
           @click="addPollOption"
         >
           <IconSvg name="plus" :size="14" /> 添加选项

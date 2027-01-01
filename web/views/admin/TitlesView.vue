@@ -204,7 +204,7 @@ onUnmounted(() => {
         </div>
         <div class="flex items-center justify-between gap-3 max-sm:w-full">
           <span class="text-[0.8125rem] text-[var(--ds-color-text-3)]">每人最多 {{ MAX_CUSTOM_TITLES_PER_USER }} 个称号</span>
-          <t-button variant="outline" :loading="loading" @click="loadTitles">刷新</t-button>
+          <t-button variant="text" theme="default" :loading="loading" @click="loadTitles">刷新</t-button>
         </div>
       </div>
 
@@ -261,11 +261,11 @@ onUnmounted(() => {
     >
       <div class="flex flex-col gap-3">
         <div>
-          <div class="text-[0.75rem] mb-1 text-[var(--ds-color-text-3)]">名称</div>
+          <div class="text-sm font-medium mb-1.5 text-[var(--ds-color-text-2)]">名称</div>
           <t-input v-model="editName" :maxlength="12" aria-label="称号名称" />
         </div>
         <div>
-          <div class="text-[0.75rem] mb-1 text-[var(--ds-color-text-3)]">颜色</div>
+          <div class="text-sm font-medium mb-1.5 text-[var(--ds-color-text-2)]">颜色</div>
           <t-color-picker
             v-model="editColor"
             format="HEX"
@@ -277,3 +277,14 @@ onUnmounted(() => {
     </AdminDialog>
   </div>
 </template>
+
+<style scoped>
+/* The picker's hidden sizing text and the editable hex value must match. */
+:deep(.t-color-picker__trigger :is(.t-input__inner, .t-input__input-pre)) {
+  font-family: var(--ds-mono);
+  min-width: 7ch;
+}
+@media (max-width: 767px) {
+  :deep(.t-color-picker__trigger .t-input__input-pre) { font-size: 1rem; }
+}
+</style>

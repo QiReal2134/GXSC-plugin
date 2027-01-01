@@ -223,7 +223,7 @@ onUnmounted(() => {
   <section v-if="checkinEnabled" aria-label="每日打卡" class="border-y border-[var(--ds-color-border)] py-2 lg:px-1">
     <div class="flex items-center justify-between gap-2 min-h-11 text-sm">
       <div class="min-w-0">
-        <div class="flex items-center gap-2 text-[var(--ds-color-text-2)]">
+        <div class="flex items-center gap-2 font-medium tabular-nums text-[var(--ds-color-text-2)]">
           <IconSvg name="calendar" :size="16" /> {{ shanghaiDate }}
         </div>
         <p v-if="auth.isLoggedIn && streakCount" class="mt-0.5 text-[0.8125rem] text-[var(--ds-color-muted)]">
@@ -237,7 +237,7 @@ onUnmounted(() => {
         <button
           v-else
           type="button"
-          class="min-h-11 min-w-11 cursor-pointer text-[var(--ds-color-brand-text)] font-medium hover:underline disabled:opacity-60"
+          class="ds-btn ds-btn--soft ds-btn--sm min-w-11"
           :disabled="submitting"
           @click="handleCheckin"
         >
