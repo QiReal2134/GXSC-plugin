@@ -404,7 +404,7 @@ describe('Plugin registry, config normalization & server endpoint gating', () =>
     const gameSync = await h.json<{ completed: number[] }>('/api/game/progress', {
       method: 'POST',
       cookie: adminCookie,
-      body: { completed: [0, 1], keys: ['1-1'], totalDeaths: 3, playSeconds: 45 },
+      body: { completed: [0, 1], keys: ['1-1-4'], totalDeaths: 3, playSeconds: 45 },
     });
     expect(gameSync.status).toBe(GAME_INSTALLED ? 200 : 404);
     if (GAME_INSTALLED) expect(gameSync.body.data?.completed).toEqual([0, 1]);
@@ -459,7 +459,7 @@ describe('Plugin registry, config normalization & server endpoint gating', () =>
     expect(gameAfter.status).toBe(GAME_INSTALLED ? 200 : 404);
     if (!GAME_INSTALLED) return;
     expect(gameAfter.body.data?.completed).toEqual([0, 1]);
-    expect(gameAfter.body.data?.keys).toEqual(['1-1']);
+    expect(gameAfter.body.data?.keys).toEqual(['1-1-4']);
     expect(gameAfter.body.data?.totalDeaths).toBe(3);
   });
 

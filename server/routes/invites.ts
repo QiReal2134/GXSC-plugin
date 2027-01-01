@@ -188,8 +188,14 @@ export function createInviteRoutes(deps: AppDeps) {
       if (!hasPerm(user.permissions, PERM.ENTER_SITE)) {
         return fail(c, ERROR_CODES.FORBIDDEN, '当前账号无权查看邀请码', 403);
       }
+      const nowMs = deps.now?.() ?? Date.now();
+      const rl = await checkRouteRateLimit(kv, 'auth_list_invites', user.id, 60, 60_000, nowMs);
+      if (!rl.allowed) {
+        c.header('Retry-After', String(rl.retryAfterSec));
+        return fail(c, ERROR_CODES.RATE_LIMITED, '查询邀请码过于频繁，请稍后再试', 429);
+      }
       const before = c.req.query('historyBefore');
-      const now = new Date(deps.now?.() ?? Date.now());
+      const now = new Date(nowMs);
       const { config } = await getCachedSiteConfigRow(db, kv);
       const { row, active, history } = await db.transaction(async tx => {
         await tx.execute(sql`SELECT pg_advisory_xact_lock_shared(hashtext(${`user-invites:${user.id}`}))`);
@@ -427,6 +433,12 @@ export function createInviteRoutes(deps: AppDeps) {
       }
       if (!hasPerm(user.permissions, PERM.ENTER_SITE)) {
         return fail(c, ERROR_CODES.FORBIDDEN, '当前账号无权操作邀请码', 403);
+      }
+      const nowMs = deps.now?.() ?? Date.now();
+      const rl = await checkRouteRateLimit(kv, 'auth_revoke_invite', user.id, 30, 60_000, nowMs);
+      if (!rl.allowed) {
+        c.header('Retry-After', String(rl.retryAfterSec));
+        return fail(c, ERROR_CODES.RATE_LIMITED, '操作过于频繁，请稍后再试', 429);
       }
       const inviteId = c.req.param('id')?.trim();
       if (!inviteId) {

@@ -142,4 +142,40 @@ describe('内容插件：停用、普通帖子与数据恢复', () => {
     await read('/api/post', { id }, 'DELETE');
     expect(await exp()).toBe(initial + POST_EXP_REWARD + COMMENT_EXP_REWARD);
   });
+
+  it('PLG-BE-6: 推荐流归一化 legacy poll 并返回 v2.25 专栏字段与 tags', async () => {
+    const created = await writePost('推荐流元数据契约验证', {
+      slug: 'recommend-meta-check',
+      seriesName: '工程实践',
+      tocEnabled: false,
+      customSeo: { metaTitle: 'SEO 标题', metaDescription: 'SEO 描述' },
+      tags: ['TypeScript', '后端'],
+    });
+    const postId = created.id as string;
+    // Write a legacy raw pollJson shape (options as strings) directly to test normalizePollObject
+    await handle.db
+      .update(posts)
+      .set({ pollJson: { question: '旧版投票', options: ['方案A', '方案B'] } as unknown as typeof posts.$inferInsert.pollJson })
+      .where(eq(posts.id, postId));
+
+    const rec = await read('/api/recommend?includePinned=0');
+    const found = (rec.items as Array<Record<string, unknown>>).find((it) => it.id === postId);
+    expect(found).toBeDefined();
+    expect(found).toMatchObject({
+      slug: 'recommend-meta-check',
+      seriesName: '工程实践',
+      tocEnabled: false,
+      customSeo: { metaTitle: 'SEO 标题', metaDescription: 'SEO 描述' },
+      scheduledAt: null,
+      poll: {
+        question: '旧版投票',
+        totalVotes: 0,
+        options: [
+          { index: 0, label: '方案A', text: '方案A', votes: 0, count: 0 },
+          { index: 1, label: '方案B', text: '方案B', votes: 0, count: 0 },
+        ],
+      },
+    });
+    expect((found!.tags as Array<{ name: string }>).map((t) => t.name).sort()).toEqual(['TypeScript', '后端']);
+  });
 });

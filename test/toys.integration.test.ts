@@ -3,10 +3,11 @@ import { eq } from 'drizzle-orm';
 import { cleanupExpiredTransfers } from '../server';
 import { createApp } from '@server/app';
 import { createPgliteDb, type PgliteDbHandle } from '@server/db/client';
-import { forbiddenWords, toyTransfers, users } from '@server/db/schema';
+import { forbiddenWords, toyQuizAttempts, toyQuizzes, toyTransfers, users } from '@server/db/schema';
 import { hashPassword } from '@server/services/password';
 import { MemoryKvStore } from '@server/services/cache-kv';
 import { MemoryStorageService } from '@server/services/storage-r2';
+import { DEFAULT_USER_PERMISSIONS, PERM } from '@shared/permissions';
 
 const ORIGIN = 'https://wall.school.test';
 const SETUP_TOKEN = 'a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718';
@@ -115,12 +116,18 @@ describe('Toys Section Integration Suite (Quick Transfer / Quiz / Truth Challeng
 
   it('refunds the IP reservation if the account quota service fails', async () => {
     const cookie = await h.initSite();
-    const put = h.kv.put.bind(h.kv);
+    const origIncr = h.kv.incrWithTtl.bind(h.kv);
+    const origPut = h.kv.put.bind(h.kv);
     let ipKey = '';
-    const spy = vi.spyOn(h.kv, 'put').mockImplementation(async (key, value, opts) => {
+    const incrSpy = vi.spyOn(h.kv, 'incrWithTtl').mockImplementation(async (key, ttlSec, delta = 1) => {
       if (key.startsWith('toy_transfer_ip_bytes:')) ipKey = key;
       if (key.startsWith('toy_transfer_user_bytes:')) throw new Error('quota unavailable');
-      return put(key, value, opts);
+      return origIncr(key, ttlSec, delta);
+    });
+    const putSpy = vi.spyOn(h.kv, 'put').mockImplementation(async (key, value, opts) => {
+      if (key.startsWith('toy_transfer_ip_bytes:')) ipKey = key;
+      if (key.startsWith('toy_transfer_user_bytes:')) throw new Error('quota unavailable');
+      return origPut(key, value, opts);
     });
     try {
       const body = new FormData();
@@ -128,9 +135,14 @@ describe('Toys Section Integration Suite (Quick Transfer / Quiz / Truth Challeng
       const res = await h.req('/api/toys/transfer/file', { body, cookie });
       expect(res.status).toBe(500);
       expect(ipKey).toBeTruthy();
-      expect(JSON.parse((await h.kv.get(ipKey))!).count).toBe(0);
+      const raw = (await h.kv.get(ipKey))!;
+      const count = Number.isFinite(Number(raw)) ? Number(raw) : (JSON.parse(raw) as { count: number }).count;
+      expect(count).toBe(0);
       expect(await h.dbHandle.db.select().from(toyTransfers)).toHaveLength(0);
-    } finally { spy.mockRestore(); }
+    } finally {
+      incrSpy.mockRestore();
+      putSpy.mockRestore();
+    }
   });
 
   it('cleans up expired transfers without another upload and retains active files', async () => {
@@ -484,5 +496,131 @@ describe('Toys Section Integration Suite (Quick Transfer / Quiz / Truth Challeng
       body: { code: amaCode, content: '还能提问吗？' },
     });
     expect(bannedAmaAsk.status).toBe(404);
+  });
+
+  it('5. PLG-BE-4: 纯文本快传计入 actor(50MB) 与 global(200MB) UTF-8 字节配额，且清理分批删除超 100 条过期记录', async () => {
+    await h.initSite();
+
+    // 1) POST /transfer (JSON text-only) counts UTF-8 bytes against 50 MB actor cap
+    const textIp = '203.0.113.71';
+    const bigText = '汉'.repeat(50_000); // 150,000 UTF-8 bytes (within 256 KB JSON body cap)
+    await h.kv.incrWithTtl(`toy_transfer_ip_bytes:${textIp}`, 86_400, 50 * 1024 * 1024 - 50_000);
+    const overTextActor = await h.req('/api/toys/transfer', {
+      ip: textIp,
+      body: { textContent: bigText, ttlMinutes: 60 },
+    });
+    expect(overTextActor.status).toBe(429);
+
+    // 2) POST /transfer/file with textContent only also checks actor & global caps
+    const fdOnlyText = new FormData();
+    fdOnlyText.set('textContent', bigText);
+    const overFileTextActor = await h.req('/api/toys/transfer/file', {
+      ip: textIp,
+      body: fdOnlyText,
+    });
+    expect(overFileTextActor.status).toBe(429);
+
+    // 3) Global 200 MB cap includes SQL octet_length(text_content) + file_size
+    await h.dbHandle.db.insert(toyTransfers).values({
+      id: 'tt_global_text_fill',
+      code: '777666',
+      creatorId: null,
+      textContent: 'x'.repeat(100_000),
+      fileSize: 200 * 1024 * 1024 - 150_000,
+      expiresAt: new Date(Date.now() + 600_000),
+      createdAt: new Date(),
+    });
+    const overGlobalText = await h.req('/api/toys/transfer', {
+      ip: '203.0.113.72',
+      body: { textContent: bigText, ttlMinutes: 60 },
+    });
+    expect(overGlobalText.status).toBe(429);
+
+    // 4) cleanupExpiredTransfers loops bounded batches (> 100 expired rows cleaned in one run)
+    const now = new Date();
+    const expiredBatch = Array.from({ length: 230 }, (_, i) => ({
+      id: `exp_${i}`,
+      code: String(100000 + i),
+      expiresAt: new Date(now.getTime() - 1000 - i),
+      textContent: 'old',
+    }));
+    await h.dbHandle.db.insert(toyTransfers).values([
+      ...expiredBatch,
+      { id: 'still_active', code: '888999', expiresAt: new Date(now.getTime() + 60_000), textContent: 'keep' },
+    ]);
+    await cleanupExpiredTransfers(h.dbHandle.db, now);
+    const remainingIds = (await h.dbHandle.db.select({ id: toyTransfers.id }).from(toyTransfers)).map(r => r.id);
+    expect(remainingIds).not.toContain('exp_0');
+    expect(remainingIds).not.toContain('exp_229');
+    expect(remainingIds).toContain('still_active');
+  });
+
+  it('6. PLG-BE-5: 禁言用户禁止 /quiz/submit 与 /ama/ask，且游客并发提交 /quiz/submit 仅入库一次', async () => {
+    const ownerCookie = await h.initSite();
+
+    // Create muted user (lacks PERM.CREATE_COMMENT)
+    const mutedPerms = DEFAULT_USER_PERMISSIONS & ~PERM.CREATE_COMMENT;
+    await h.dbHandle.db.insert(users).values({
+      id: 'u_muted_toy',
+      username: 'muted_toy',
+      name: '禁言用户',
+      passwordHash: await hashPassword('Password123!'),
+      role: 'user',
+      permissions: mutedPerms,
+    });
+    const mutedLogin = await h.req('/api/auth/login', {
+      body: { account: 'muted_toy', password: 'Password123!' },
+    });
+    expect(mutedLogin.status).toBe(200);
+    const mutedCookie = extractSessionCookie(mutedLogin);
+
+    const quizRes = await h.req('/api/toys/quiz', {
+      cookie: ownerCookie,
+      body: {
+        title: '去重与禁言测试',
+        questions: Array.from({ length: 10 }, (_, idx) => ({
+          prompt: `Q${idx + 1}`,
+          options: ['A', 'B'],
+          correctIndex: 0,
+        })),
+      },
+    });
+    const quizCode = ((await quizRes.json()) as Envelope<{ code: string }>).data!.code;
+
+    const amaRes = await h.req('/api/toys/ama', {
+      cookie: ownerCookie,
+      body: { theme: '禁言测试AMA', description: '' },
+    });
+    const amaCode = ((await amaRes.json()) as Envelope<{ code: string }>).data!.code;
+
+    // Muted logged-in user gets 403 on both /quiz/submit and /ama/ask
+    const mutedQuizRes = await h.req('/api/toys/quiz/submit', {
+      cookie: mutedCookie,
+      body: { code: quizCode, answers: Array.from({ length: 10 }, () => 0) },
+    });
+    expect(mutedQuizRes.status).toBe(403);
+
+    const mutedAmaRes = await h.req('/api/toys/ama/ask', {
+      cookie: mutedCookie,
+      body: { code: amaCode, content: '禁言提问尝试' },
+    });
+    expect(mutedAmaRes.status).toBe(403);
+
+    // Concurrent guest submissions from the same IP only record 1 attempt row and attemptCount = 1
+    const guestIp = '203.0.113.88';
+    const [r1, r2, r3] = await Promise.all([
+      h.req('/api/toys/quiz/submit', { ip: guestIp, body: { code: quizCode, takerName: '游客1', answers: Array.from({ length: 10 }, () => 0) } }),
+      h.req('/api/toys/quiz/submit', { ip: guestIp, body: { code: quizCode, takerName: '游客2', answers: Array.from({ length: 10 }, () => 0) } }),
+      h.req('/api/toys/quiz/submit', { ip: guestIp, body: { code: quizCode, takerName: '游客3', answers: Array.from({ length: 10 }, () => 0) } }),
+    ]);
+    expect([r1.status, r2.status, r3.status]).toEqual([200, 200, 200]);
+
+    const [quizRow] = await h.dbHandle.db.select().from(toyQuizzes).where(eq(toyQuizzes.code, quizCode));
+    expect(quizRow!.attemptCount).toBe(1);
+    const attempts = await h.dbHandle.db
+      .select()
+      .from(toyQuizAttempts)
+      .where(eq(toyQuizAttempts.quizId, quizRow!.id));
+    expect(attempts).toHaveLength(1);
   });
 });

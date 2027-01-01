@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import AdminDialog from '@web/views/admin/AdminDialog.vue';
 import ResponsiveTable from '@web/views/admin/ResponsiveTable.vue';
-import { computed, onMounted, ref } from 'vue';
+import { computed, onMounted, onUnmounted, ref } from 'vue';
 import {
   CUSTOM_TITLE_COLOR_PATTERN,
   CUSTOM_TITLE_COLOR_PRESETS,
@@ -25,6 +25,10 @@ const editingId = ref('');
 const editName = ref('');
 const editColor = ref('');
 const saving = ref(false);
+const deletingId = ref('');
+
+let loadSeq = 0;
+let isUnmounted = false;
 
 const columns = computed(() => [
   { colKey: 'name', title: '称号', minWidth: 180 },
@@ -34,18 +38,23 @@ const columns = computed(() => [
 ]);
 
 async function loadTitles() {
-  if (!site.isPluginEnabled('levels')) return;
+  if (!site.isPluginEnabled('levels') || isUnmounted) return;
+  const seq = ++loadSeq;
   loading.value = true;
   loadError.value = '';
   try {
     const res = await api.adminListTitles();
+    if (isUnmounted || seq !== loadSeq) return;
     titles.value = res.items || [];
   } catch (err) {
+    if (isUnmounted || seq !== loadSeq) return;
     const msg = err instanceof ApiError ? err.message : '加载称号库失败';
     loadError.value = msg;
     site.notify(msg, 'error');
   } finally {
-    loading.value = false;
+    if (!isUnmounted && seq === loadSeq) {
+      loading.value = false;
+    }
   }
 }
 
@@ -130,24 +139,38 @@ async function saveEdit() {
 }
 
 async function removeTitle(row: CustomTitleItem) {
-  const ok = await confirmAction({
-    title: '删除称号',
-    message: `确定删除称号「${row.name}」吗？已授予的 ${row.holderCount ?? 0} 位用户会同时失去该称号。`,
-    confirmText: '删除',
-    danger: true,
-  });
-  if (!ok || !site.isPluginEnabled('levels')) return;
-
+  if (deletingId.value) return;
+  deletingId.value = row.id;
   try {
+    const ok = await confirmAction({
+      title: '删除称号',
+      message: `确定删除称号「${row.name}」吗？已授予的 ${row.holderCount ?? 0} 位用户会同时失去该称号。`,
+      confirmText: '删除',
+      danger: true,
+    });
+    if (!ok || isUnmounted || !site.isPluginEnabled('levels')) return;
+
     await api.adminDeleteTitle(row.id);
+    if (isUnmounted) return;
     site.notify('已删除', 'success');
     await loadTitles();
   } catch (err) {
-    site.notify(err instanceof ApiError ? err.message : '删除失败', 'error');
+    if (!isUnmounted) {
+      site.notify(err instanceof ApiError ? err.message : '删除失败', 'error');
+    }
+  } finally {
+    if (!isUnmounted && deletingId.value === row.id) {
+      deletingId.value = '';
+    }
   }
 }
 
 onMounted(loadTitles);
+
+onUnmounted(() => {
+  isUnmounted = true;
+  loadSeq++;
+});
 </script>
 
 <template>
@@ -219,8 +242,8 @@ onMounted(loadTitles);
           </template>
           <template #ops="{ row }">
             <div class="flex items-center gap-2">
-              <t-button size="small" variant="text" theme="primary" @click="startEdit(row)">编辑</t-button>
-              <t-button size="small" variant="text" theme="danger" @click="removeTitle(row)">删除</t-button>
+              <t-button size="small" variant="text" theme="primary" :disabled="Boolean(deletingId)" @click="startEdit(row)">编辑</t-button>
+              <t-button size="small" variant="text" theme="danger" :disabled="Boolean(deletingId)" :loading="deletingId === row.id" @click="removeTitle(row)">删除</t-button>
             </div>
           </template>
         </ResponsiveTable>

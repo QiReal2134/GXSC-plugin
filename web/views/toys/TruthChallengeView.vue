@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue';
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue';
 import { RouterLink, useRoute, useRouter } from 'vue-router';
 import { api } from '@web/api/client';
 import { confirmAction } from '@web/composables/useConfirm';
@@ -69,6 +69,7 @@ const askError = ref('');
 // 发起人回答
 const replyDrafts = ref<Record<string, string>>({});
 const replyingId = ref<string | null>(null);
+const manualCopyUrl = ref('');
 
 const routeCode = computed(() => (typeof route.params.code === 'string' ? route.params.code.trim() : ''));
 const isCreateMode = computed(() => !routeCode.value && route.query.create === '1');
@@ -94,29 +95,40 @@ async function submitCreate() {
       theme,
       description: createDesc.value.trim(),
     });
+    if (isUnmounted) return;
     createTheme.value = '';
     createDesc.value = '';
     site.notify('挑战已发起', 'success');
     await router.push(`/toys/ama/${created.code}`);
   } catch (err) {
-    createError.value = err instanceof Error ? err.message : '创建失败';
+    if (!isUnmounted) {
+      createError.value = err instanceof Error ? err.message : '创建失败';
+    }
   } finally {
-    creating.value = false;
+    if (!isUnmounted) creating.value = false;
   }
 }
 
+let hubSeq = 0;
 let challengeLoadSeq = 0;
+let askSeq = 0;
+let isUnmounted = false;
 
 async function loadHub() {
+  const seq = ++hubSeq;
   hubLoading.value = true;
   hubError.value = '';
   try {
     const res = await api.listChallenges(24);
+    if (isUnmounted || seq !== hubSeq) return;
     challenges.value = res.items ?? [];
   } catch (err) {
+    if (isUnmounted || seq !== hubSeq) return;
     hubError.value = err instanceof Error ? err.message : '加载失败';
   } finally {
-    hubLoading.value = false;
+    if (!isUnmounted && seq === hubSeq) {
+      hubLoading.value = false;
+    }
   }
 }
 
@@ -124,42 +136,53 @@ async function loadChallenge(code: string) {
   const seq = ++challengeLoadSeq;
   pageLoading.value = true;
   pageError.value = '';
+  manualCopyUrl.value = '';
   try {
     const res = await api.getChallenge(code);
-    if (seq !== challengeLoadSeq) return;
+    if (isUnmounted || seq !== challengeLoadSeq) return;
     challenge.value = res.challenge;
     isOwner.value = res.isOwner;
     answeredQuestions.value = res.answeredQuestions;
     pendingQuestions.value = res.pendingQuestions;
   } catch (err) {
-    if (seq !== challengeLoadSeq) return;
+    if (isUnmounted || seq !== challengeLoadSeq) return;
     challenge.value = null;
+    isOwner.value = false;
+    pendingQuestions.value = [];
     pageError.value = err instanceof Error ? err.message : '挑战不存在';
   } finally {
-    if (seq === challengeLoadSeq) {
+    if (!isUnmounted && seq === challengeLoadSeq) {
       pageLoading.value = false;
     }
   }
 }
 
 async function submitAsk() {
-  if (!challenge.value) return;
+  if (!challenge.value || asking.value) return;
   askError.value = '';
   const content = askText.value.trim();
   if (!content) {
     askError.value = '请输入匿名提问内容';
     return;
   }
+  const code = challenge.value.code;
+  const seq = challengeLoadSeq;
+  const curAskSeq = ++askSeq;
   asking.value = true;
   try {
-    await api.askChallengeQuestion({ code: challenge.value.code, content });
+    await api.askChallengeQuestion({ code, content });
+    if (isUnmounted || seq !== challengeLoadSeq || challenge.value?.code !== code) return;
     askText.value = '';
     site.notify('已提问', 'success');
-    await loadChallenge(challenge.value.code);
+    await loadChallenge(code);
   } catch (err) {
-    askError.value = err instanceof Error ? err.message : '发送失败';
+    if (!isUnmounted && seq === challengeLoadSeq && challenge.value?.code === code) {
+      askError.value = err instanceof Error ? err.message : '发送失败';
+    }
   } finally {
-    asking.value = false;
+    if (!isUnmounted && curAskSeq === askSeq) {
+      asking.value = false;
+    }
   }
 }
 
@@ -167,16 +190,23 @@ async function submitAnswer(questionId: string) {
   if (!challenge.value || replyingId.value || deletingId.value === questionId) return;
   const answer = (replyDrafts.value[questionId] || '').trim();
   if (!answer) return;
+  const code = challenge.value.code;
+  const seq = challengeLoadSeq;
   replyingId.value = questionId;
   try {
     await api.answerChallengeQuestion({ questionId, answer });
+    if (isUnmounted || seq !== challengeLoadSeq || challenge.value?.code !== code) return;
     replyDrafts.value[questionId] = '';
     site.notify('回答已发布', 'success');
-    await loadChallenge(challenge.value.code);
+    await loadChallenge(code);
   } catch (err) {
-    site.notify(err instanceof Error ? err.message : '发布失败', 'error');
+    if (!isUnmounted && seq === challengeLoadSeq && challenge.value?.code === code) {
+      site.notify(err instanceof Error ? err.message : '发布失败', 'error');
+    }
   } finally {
-    replyingId.value = null;
+    if (!isUnmounted && replyingId.value === questionId) {
+      replyingId.value = null;
+    }
   }
 }
 
@@ -185,6 +215,7 @@ const deletingId = ref<string | null>(null);
 async function removeQuestion(questionId: string, content: string) {
   if (!challenge.value || deletingId.value || replyingId.value === questionId) return;
   const code = challenge.value.code;
+  const seq = challengeLoadSeq;
   deletingId.value = questionId;
   try {
     const ok = await confirmAction({
@@ -193,31 +224,75 @@ async function removeQuestion(questionId: string, content: string) {
       confirmText: '删除',
       danger: true,
     });
-    if (!ok || challenge.value?.code !== code) return;
+    if (!ok || isUnmounted || seq !== challengeLoadSeq || challenge.value?.code !== code) return;
     await api.deleteChallengeQuestion(questionId);
+    if (isUnmounted || seq !== challengeLoadSeq || challenge.value?.code !== code) return;
     site.notify('已删除', 'success');
-    if (challenge.value?.code === code) await loadChallenge(code);
+    await loadChallenge(code);
   } catch (err) {
-    site.notify(err instanceof Error ? err.message : '删除失败', 'error');
+    if (!isUnmounted && seq === challengeLoadSeq && challenge.value?.code === code) {
+      site.notify(err instanceof Error ? err.message : '删除失败', 'error');
+    }
   } finally {
-    deletingId.value = null;
+    if (!isUnmounted && deletingId.value === questionId) {
+      deletingId.value = null;
+    }
   }
 }
 
 async function copyShareLink() {
   if (!challenge.value) return;
   const url = formatUnicodeUrl(`${window.location.origin}/toys/ama/${challenge.value.code}`);
+  manualCopyUrl.value = '';
   try {
     await navigator.clipboard.writeText(url);
     site.notify('链接已复制', 'success');
   } catch {
-    site.notify('复制失败', 'error');
+    manualCopyUrl.value = url;
+    site.notify('请手动复制', 'info');
   }
 }
+
+function resetPrivateAndPendingState() {
+  ++challengeLoadSeq;
+  ++hubSeq;
+  ++askSeq;
+  isOwner.value = false;
+  pendingQuestions.value = [];
+  replyDrafts.value = {};
+  replyingId.value = null;
+  deletingId.value = null;
+  asking.value = false;
+  askError.value = '';
+  manualCopyUrl.value = '';
+}
+
+watch(
+  () => auth.currentUid,
+  () => {
+    resetPrivateAndPendingState();
+    if (!isPluginEnabled(site.config, 'toys')) return;
+    if (routeCode.value) {
+      void loadChallenge(routeCode.value);
+    } else if (!isCreateMode.value) {
+      void loadHub();
+    }
+  },
+  { flush: 'sync' }
+);
 
 watch(
   () => [route.params.code, route.query.create],
   () => {
+    ++challengeLoadSeq;
+    ++hubSeq;
+    ++askSeq;
+    asking.value = false;
+    replyingId.value = null;
+    deletingId.value = null;
+    replyDrafts.value = {};
+    askError.value = '';
+    manualCopyUrl.value = '';
     if (!isPluginEnabled(site.config, 'toys')) return;
     if (routeCode.value) {
       void loadChallenge(routeCode.value);
@@ -234,6 +309,13 @@ onMounted(() => {
   } else if (!isCreateMode.value) {
     void loadHub();
   }
+});
+
+onUnmounted(() => {
+  isUnmounted = true;
+  hubSeq++;
+  challengeLoadSeq++;
+  askSeq++;
 });
 </script>
 
@@ -319,6 +401,14 @@ onMounted(() => {
                 <span>复制链接</span>
               </button>
             </div>
+            <input
+              v-if="manualCopyUrl"
+              class="ds-input w-full font-mono text-[0.8125rem]"
+              readonly
+              aria-label="分享链接"
+              :value="manualCopyUrl"
+              @focus="($event.target as HTMLInputElement).select()"
+            />
             <p v-if="challenge.description" class="text-[0.9375rem] text-[var(--ds-color-text-2)] m-0">
               {{ challenge.description }}
             </p>

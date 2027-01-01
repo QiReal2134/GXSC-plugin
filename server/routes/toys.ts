@@ -151,13 +151,21 @@ const amaAnswerBodySchema = answerChallengeQuestionSchema.extend({
 });
 
 // The host scheduler invokes this even while the toys routes are disabled.
+const CLEANUP_TRANSFER_BATCH_SIZE = 100;
+const CLEANUP_TRANSFER_MAX_BATCHES = 20;
+
 export async function cleanupExpiredTransfers(db: DbClient, now = new Date()): Promise<void> {
   const expired = lte(toyTransfers.expiresAt, now);
-  const batch = await db.select({ id: toyTransfers.id }).from(toyTransfers)
-    .where(expired).orderBy(asc(toyTransfers.expiresAt)).limit(101);
-  if (!batch.length) return;
-  await db.delete(toyTransfers).where(and(expired, inArray(toyTransfers.id, batch.slice(0, 100).map(r => r.id))));
-  if (batch.length > 100) console.warn('[toys] 快传过期记录仍有积压，下一批继续清理');
+  for (let i = 0; i < CLEANUP_TRANSFER_MAX_BATCHES; i += 1) {
+    const batch = await db.select({ id: toyTransfers.id }).from(toyTransfers)
+      .where(expired).orderBy(asc(toyTransfers.expiresAt)).limit(CLEANUP_TRANSFER_BATCH_SIZE + 1);
+    if (!batch.length) return;
+    await db.delete(toyTransfers).where(
+      and(expired, inArray(toyTransfers.id, batch.slice(0, CLEANUP_TRANSFER_BATCH_SIZE).map(r => r.id)))
+    );
+    if (batch.length <= CLEANUP_TRANSFER_BATCH_SIZE) return;
+  }
+  console.warn('[toys] 快传过期记录仍有积压，下一批继续清理');
 }
 
 export function createToysRoutes(deps: AppDeps) {
@@ -183,6 +191,109 @@ export function createToysRoutes(deps: AppDeps) {
       if (existing.length === 0) {
         await db.delete(toyTransfers).where(and(eq(toyTransfers.code, code), lte(toyTransfers.expiresAt, nowDate)));
         return code;
+      }
+    }
+    throw new Error('无法生成取件码，请稍后再试');
+  }
+
+  async function insertTransferWithQuota(params: {
+    nowMs: number;
+    clientIp: string;
+    user: { id: string } | null | undefined;
+    textContent: string | null;
+    fileName: string | null;
+    fileMime: string | null;
+    fileSize: number | null;
+    fileData: Buffer | null;
+    expiresAt: Date;
+  }): Promise<string> {
+    const { nowMs, clientIp, user, textContent, fileName, fileMime, fileSize, fileData, expiresAt } = params;
+    const nowDate = new Date(nowMs);
+    const payloadBytes = (fileSize ?? 0) + (textContent ? Buffer.byteLength(textContent, 'utf8') : 0);
+    // Always enforce IP quota so toggling login state cannot double the 50 MB cap.
+    const ipQuotaKey = `toy_transfer_ip_bytes:${clientIp}`;
+    const userQuotaKey = user ? `toy_transfer_user_bytes:${user.id}` : null;
+
+    let code = '';
+    for (let attempt = 0; attempt < 5; attempt += 1) {
+      code = await allocateTransferCode(nowDate);
+      const reservedKeys: string[] = [];
+      try {
+        await db.transaction(async (tx) => {
+          if (payloadBytes > 0) {
+            await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${'toy-transfer-global'}))`);
+            await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${`toy-transfer-ip:${clientIp}`}))`);
+            if (user) {
+              await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${`toy-transfer-user:${user.id}`}))`);
+            }
+
+            const currentIpBytes = await readKvCounterValue(kv, ipQuotaKey, nowMs);
+            if (currentIpBytes + payloadBytes > TOY_TRANSFER_ACTOR_STORAGE_CAP_BYTES) {
+              throw new ToyTransferQuotaError('当前网络临时传输容量已达上限，请稍后再试');
+            }
+            if (user && userQuotaKey) {
+              const currentUserBytes = await readKvCounterValue(kv, userQuotaKey, nowMs);
+              if (currentUserBytes + payloadBytes > TOY_TRANSFER_ACTOR_STORAGE_CAP_BYTES) {
+                throw new ToyTransferQuotaError('当前账号临时传输容量已达上限，请稍后再试');
+              }
+              const dbUserRows = await tx
+                .select({
+                  totalBytes: sql<string>`COALESCE(SUM(COALESCE(${toyTransfers.fileSize}, 0) + COALESCE(octet_length(${toyTransfers.textContent}), 0)), 0)::text`,
+                })
+                .from(toyTransfers)
+                .where(
+                  and(
+                    eq(toyTransfers.creatorId, user.id),
+                    gt(toyTransfers.expiresAt, nowDate)
+                  )
+                );
+              if (Number(dbUserRows[0]?.totalBytes ?? 0) + payloadBytes > TOY_TRANSFER_ACTOR_STORAGE_CAP_BYTES) {
+                throw new ToyTransferQuotaError('当前账号临时传输容量已达上限，请稍后再试');
+              }
+            }
+
+            const globalUsageRows = await tx
+              .select({
+                totalBytes: sql<string>`COALESCE(SUM(COALESCE(${toyTransfers.fileSize}, 0) + COALESCE(octet_length(${toyTransfers.textContent}), 0)), 0)::text`,
+              })
+              .from(toyTransfers)
+              .where(gt(toyTransfers.expiresAt, nowDate));
+            const currentGlobalBytes = Number(globalUsageRows[0]?.totalBytes ?? 0);
+            if (currentGlobalBytes + payloadBytes > TOY_TRANSFER_GLOBAL_STORAGE_CAP_BYTES) {
+              throw new ToyTransferQuotaError('全站临时传输存储空间已满，请稍后再试');
+            }
+          }
+
+          await tx.insert(toyTransfers).values({
+            id: randomId(),
+            code,
+            creatorId: user?.id ?? null,
+            textContent,
+            fileName,
+            fileMime,
+            fileSize,
+            fileData,
+            expiresAt,
+            createdAt: nowDate,
+          });
+
+          if (payloadBytes > 0) {
+            for (const key of userQuotaKey ? [ipQuotaKey, userQuotaKey] : [ipQuotaKey]) {
+              await kv.incrWithTtl(key, 86_400, payloadBytes);
+              reservedKeys.push(key);
+            }
+          }
+        });
+        return code;
+      } catch (err) {
+        // A failed second reservation or SQL commit must not spend the first quota.
+        for (const key of reservedKeys) {
+          await kv.incrWithTtl(key, 86_400, -payloadBytes).catch(error => {
+            console.error('[toys] 快传配额回退失败', error);
+          });
+        }
+        if (err instanceof ToyTransferQuotaError) throw err;
+        if (!isPgUniqueViolation(err) || attempt === 4) throw err;
       }
     }
     throw new Error('无法生成取件码，请稍后再试');
@@ -344,25 +455,25 @@ export function createToysRoutes(deps: AppDeps) {
           return fail(c, ERROR_CODES.INVALID_INPUT, mod.reason || '内容包含违禁词，请修改后重试', 400);
         }
 
-        const nowDate = new Date(nowMs);
-
         const expiresAt = new Date(nowMs + parsed.data.ttlMinutes * 60_000);
         let code = '';
-        for (let attempt = 0; attempt < 5; attempt += 1) {
-          code = await allocateTransferCode(nowDate);
-          try {
-            await db.insert(toyTransfers).values({
-              id: randomId(),
-              code,
-              creatorId: user?.id ?? null,
-              textContent: mod.sanitizedText,
-              expiresAt,
-              createdAt: nowDate,
-            });
-            break;
-          } catch (err) {
-            if (!isPgUniqueViolation(err) || attempt === 4) throw err;
+        try {
+          code = await insertTransferWithQuota({
+            nowMs,
+            clientIp,
+            user,
+            textContent: mod.sanitizedText,
+            fileName: null,
+            fileMime: null,
+            fileSize: null,
+            fileData: null,
+            expiresAt,
+          });
+        } catch (err) {
+          if (err instanceof ToyTransferQuotaError) {
+            return fail(c, ERROR_CODES.RATE_LIMITED, err.message, 429);
           }
+          throw err;
         }
 
         return ok(
@@ -444,101 +555,20 @@ export function createToysRoutes(deps: AppDeps) {
           fileData = Buffer.from(await file.arrayBuffer());
         }
 
-        const nowDate = new Date(nowMs);
-
-        // Always enforce IP quota so toggling login state cannot double the 50 MB cap.
-        const ipQuotaKey = `toy_transfer_ip_bytes:${clientIp}`;
-        const userQuotaKey = user ? `toy_transfer_user_bytes:${user.id}` : null;
         const expiresAt = new Date(nowMs + ttlMinutes * 60_000);
         let code = '';
         try {
-          for (let attempt = 0; attempt < 5; attempt += 1) {
-            code = await allocateTransferCode(nowDate);
-            const reservedKeys: string[] = [];
-            try {
-              await db.transaction(async (tx) => {
-                if (fileSize !== null && fileSize > 0) {
-                  await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${'toy-transfer-global'}))`);
-                  await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${`toy-transfer-ip:${clientIp}`}))`);
-                  if (user) {
-                    await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${`toy-transfer-user:${user.id}`}))`);
-                  }
-
-                  const currentIpBytes = await readKvCounterValue(kv, ipQuotaKey, nowMs);
-                  if (currentIpBytes + fileSize > TOY_TRANSFER_ACTOR_STORAGE_CAP_BYTES) {
-                    throw new ToyTransferQuotaError('当前网络临时文件上传容量已达上限，请稍后再试');
-                  }
-                  if (user && userQuotaKey) {
-                    const currentUserBytes = await readKvCounterValue(kv, userQuotaKey, nowMs);
-                    if (currentUserBytes + fileSize > TOY_TRANSFER_ACTOR_STORAGE_CAP_BYTES) {
-                      throw new ToyTransferQuotaError('当前账号临时文件上传容量已达上限，请稍后再试');
-                    }
-                    const dbUserRows = await tx
-                      .select({
-                        totalBytes: sql<string>`COALESCE(SUM(${toyTransfers.fileSize}), 0)::text`,
-                      })
-                      .from(toyTransfers)
-                      .where(
-                        and(
-                          eq(toyTransfers.creatorId, user.id),
-                          gt(toyTransfers.expiresAt, nowDate),
-                          isNotNull(toyTransfers.fileSize)
-                        )
-                      );
-                    if (Number(dbUserRows[0]?.totalBytes ?? 0) + fileSize > TOY_TRANSFER_ACTOR_STORAGE_CAP_BYTES) {
-                      throw new ToyTransferQuotaError('当前账号临时文件上传容量已达上限，请稍后再试');
-                    }
-                  }
-
-                  const globalUsageRows = await tx
-                    .select({
-                      totalBytes: sql<string>`COALESCE(SUM(${toyTransfers.fileSize}), 0)::text`,
-                    })
-                    .from(toyTransfers)
-                    .where(
-                      and(
-                        gt(toyTransfers.expiresAt, nowDate),
-                        isNotNull(toyTransfers.fileSize)
-                      )
-                    );
-                  const currentGlobalBytes = Number(globalUsageRows[0]?.totalBytes ?? 0);
-                  if (currentGlobalBytes + fileSize > TOY_TRANSFER_GLOBAL_STORAGE_CAP_BYTES) {
-                    throw new ToyTransferQuotaError('全站临时文件存储空间已满，请稍后再试');
-                  }
-                }
-
-                await tx.insert(toyTransfers).values({
-                  id: randomId(),
-                  code,
-                  creatorId: user?.id ?? null,
-                  textContent: finalText,
-                  fileName,
-                  fileMime,
-                  fileSize,
-                  fileData,
-                  expiresAt,
-                  createdAt: nowDate,
-                });
-
-                if (fileSize !== null && fileSize > 0) {
-                  for (const key of userQuotaKey ? [ipQuotaKey, userQuotaKey] : [ipQuotaKey]) {
-                    await kv.incrWithTtl(key, 86_400, fileSize);
-                    reservedKeys.push(key);
-                  }
-                }
-              });
-              break;
-            } catch (err) {
-              // A failed second reservation or SQL commit must not spend the first quota.
-              for (const key of reservedKeys) {
-                await kv.incrWithTtl(key, 86_400, -fileSize!).catch(error => {
-                  console.error('[toys] 快传配额回退失败', error);
-                });
-              }
-              if (err instanceof ToyTransferQuotaError) throw err;
-              if (!isPgUniqueViolation(err) || attempt === 4) throw err;
-            }
-          }
+          code = await insertTransferWithQuota({
+            nowMs,
+            clientIp,
+            user,
+            textContent: finalText,
+            fileName,
+            fileMime,
+            fileSize,
+            fileData,
+            expiresAt,
+          });
         } catch (err) {
           if (err instanceof ToyTransferQuotaError) {
             return fail(c, ERROR_CODES.RATE_LIMITED, err.message, 429);
@@ -940,6 +970,10 @@ export function createToysRoutes(deps: AppDeps) {
       .post('/quiz/submit', async (c) => {
         const nowMs = getNowMs();
         const clientIp = c.get('clientIp') || 'unknown';
+        const user = c.get('user');
+        if (user && !hasPerm(user.permissions, PERM.CREATE_COMMENT)) {
+          return fail(c, ERROR_CODES.FORBIDDEN, '当前账号已被禁言，暂无法提交答卷', 403);
+        }
         const rl = await checkRouteRateLimit(kv, 'toy_quiz_submit', clientIp, 30, 60_000, nowMs);
         if (!rl.allowed) {
           c.header('Retry-After', String(rl.retryAfterSec));
@@ -967,7 +1001,6 @@ export function createToysRoutes(deps: AppDeps) {
           return fail(c, ERROR_CODES.NOT_FOUND, '默契考验不存在', 404);
         }
 
-        const user = c.get('user');
         const takerName = (user?.name || parsed.data.takerName || '').trim();
         if (!takerName) {
           return fail(c, ERROR_CODES.INVALID_INPUT, '请填写你的昵称', 400);
@@ -1006,39 +1039,51 @@ export function createToysRoutes(deps: AppDeps) {
         const attemptLock = `toy-quiz-attempt:${quiz.id}:${attemptActorKey}`;
         const alreadySubmitted = existingAttemptRows.length > 0;
 
-        await db.transaction(async (tx) => {
-          await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${attemptLock}))`);
-          const seenKey = `toy_quiz_attempted:${quiz.id}:${attemptActorKey}`;
-          const seenGuest = !user && (await kv.get(seenKey)) !== null;
-          // Only record the first attempt per user/IP on the leaderboard to prevent score farming.
-          if (alreadySubmitted || seenGuest) return;
-          if (user) {
-            const dup = await tx
-              .select({ id: toyQuizAttempts.id })
-              .from(toyQuizAttempts)
-              .where(and(eq(toyQuizAttempts.quizId, quiz.id), eq(toyQuizAttempts.userId, user.id)))
-              .limit(1);
-            if (dup.length > 0) return;
-          }
+        const seenKey = `toy_quiz_attempted:${quiz.id}:${attemptActorKey}`;
+        let markedGuest = false;
+        try {
+          await db.transaction(async (tx) => {
+            await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${attemptLock}))`);
+            const seenGuest = !user && (await kv.get(seenKey)) !== null;
+            // Only record the first attempt per user/IP on the leaderboard to prevent score farming.
+            if (alreadySubmitted || seenGuest) return;
+            if (user) {
+              const dup = await tx
+                .select({ id: toyQuizAttempts.id })
+                .from(toyQuizAttempts)
+                .where(and(eq(toyQuizAttempts.quizId, quiz.id), eq(toyQuizAttempts.userId, user.id)))
+                .limit(1);
+              if (dup.length > 0) return;
+            }
 
-          await tx.insert(toyQuizAttempts).values({
-            id: randomId(),
-            quizId: quiz.id,
-            userId: user?.id ?? null,
-            takerName: finalTakerName,
-            answersJson: parsed.data.answers,
-            correctCount,
-            score,
-            createdAt: nowDate,
+            await tx.insert(toyQuizAttempts).values({
+              id: randomId(),
+              quizId: quiz.id,
+              userId: user?.id ?? null,
+              takerName: finalTakerName,
+              answersJson: parsed.data.answers,
+              correctCount,
+              score,
+              createdAt: nowDate,
+            });
+
+            await tx
+              .update(toyQuizzes)
+              .set({ attemptCount: sql`${toyQuizzes.attemptCount} + 1` })
+              .where(eq(toyQuizzes.id, quiz.id));
+
+            // Write guest dedup marker inside the advisory-locked transaction before commit
+            // so concurrent guest submissions from the same IP cannot double-insert.
+            if (!user) {
+              await kv.put(seenKey, '1', { expirationTtl: 86_400 });
+              markedGuest = true;
+            }
           });
-
-          await tx
-            .update(toyQuizzes)
-            .set({ attemptCount: sql`${toyQuizzes.attemptCount} + 1` })
-            .where(eq(toyQuizzes.id, quiz.id));
-        });
-        if (!user) {
-          await kv.put(`toy_quiz_attempted:${quiz.id}:${attemptActorKey}`, '1', { expirationTtl: 86_400 }).catch(() => {});
+        } catch (err) {
+          if (markedGuest) {
+            await kv.delete(seenKey).catch(() => {});
+          }
+          throw err;
         }
 
         return ok(c, {
@@ -1254,6 +1299,10 @@ export function createToysRoutes(deps: AppDeps) {
       .post('/ama/ask', async (c) => {
         const nowMs = getNowMs();
         const clientIp = c.get('clientIp') || 'unknown';
+        const user = c.get('user');
+        if (user && !hasPerm(user.permissions, PERM.CREATE_COMMENT)) {
+          return fail(c, ERROR_CODES.FORBIDDEN, '当前账号已被禁言，暂无法匿名提问', 403);
+        }
         const rl = await checkRouteRateLimit(kv, 'toy_ama_ask', clientIp, 30, 60_000, nowMs);
         if (!rl.allowed) {
           c.header('Retry-After', String(rl.retryAfterSec));

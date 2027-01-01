@@ -14,7 +14,11 @@ vi.mock('@web/stores/site', () => ({
   useSiteStore: () => ({
     blocks: [{ id: '1', name: '校园', slug: 'school' }, { id: '2', name: '社团', slug: 'club' }],
     config: siteConfig.value,
+    wallBlocked: false,
   }),
+}));
+vi.mock('@web/stores/auth', () => ({
+  useAuthStore: () => ({ isLoggedIn: false }),
 }));
 vi.mock('../web/components/CheckinHeroWidget.vue', () => ({ default: { template: '<div>打卡</div>' } }));
 

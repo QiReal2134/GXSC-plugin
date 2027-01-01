@@ -3,6 +3,8 @@ import { createPinia } from 'pinia';
 import { createApp, nextTick } from 'vue';
 import { expect, it, vi } from 'vitest';
 import { api } from '@web/api/client';
+import { resolveConfirm } from '@web/composables/useConfirm';
+import { useSiteStore } from '@web/stores/site';
 import InviteCodesPanel from '../web/components/InviteCodesPanel.vue';
 
 const activeInvite = {
@@ -143,5 +145,103 @@ it('distinguishes an unavailable invitation list from an empty list and allows a
   } finally {
     app.unmount();
     list.mockRestore();
+  }
+});
+
+it('derives activeCount and allocatable from active codes against legacy cores (PLG-FE-4)', async () => {
+  // Legacy core omits activeCount and allocatable
+  const list = vi.spyOn(api, 'listInvites').mockResolvedValue({
+    codes: [
+      activeInvite, // 2 seats still allocated (maxUses=3, usedCount=1)
+      { ...activeInvite, id: 'revoked', isRevoked: true, maxUses: 5, usedCount: 0 },
+      { ...activeInvite, id: 'expired', expiresAt: '2020-01-01T00:00:00Z', maxUses: 5, usedCount: 0 },
+    ],
+    usedCount: 4,
+    quota: 6,
+    remaining: 2,
+  });
+  const app = createApp(InviteCodesPanel).use(createPinia());
+  const root = document.createElement('div');
+  try {
+    app.mount(root);
+    await Promise.resolve();
+    await nextTick();
+    // 2 remaining - 2 allocated in activeInvite = 0 allocatable -> submit must be disabled
+    expect(root.querySelector('[role=status]')?.textContent).toContain('可分配 0 个');
+    expect(root.querySelector<HTMLButtonElement>('button[type=submit]')!.disabled).toBe(true);
+  } finally {
+    app.unmount();
+    list.mockRestore();
+  }
+});
+
+it('ignores out-of-order listInvites responses and suppresses success toast when revoke refresh fails (PLG-FE-4)', async () => {
+  vi.useFakeTimers();
+  let resolveSlow!: (value: typeof page) => void;
+  const expiringSoon = {
+    ...activeInvite,
+    id: 'exp-soon',
+    code: 'EXP12345',
+    expiresAt: new Date(Date.now() + 5000).toISOString(),
+  };
+  const list = vi.spyOn(api, 'listInvites')
+    .mockResolvedValueOnce({ ...page, codes: [expiringSoon] })
+    .mockImplementationOnce(() => new Promise(done => { resolveSlow = done; }))
+    .mockResolvedValueOnce({ ...page, codes: [{ ...activeInvite, id: 'newer', code: 'NEWER123' }] })
+    .mockRejectedValueOnce(new Error('network lost'));
+  const revoke = vi.spyOn(api, 'revokeInvite').mockResolvedValue({ revoked: true, id: 'newer' });
+  const pinia = createPinia();
+  const app = createApp(InviteCodesPanel).use(pinia);
+  const root = document.createElement('div');
+  try {
+    app.mount(root);
+    await Promise.resolve();
+    await nextTick();
+    await nextTick();
+    expect(root.textContent).toContain('EXP12345');
+
+    // Open revoke confirm dialog while expiry timer triggers background loadInvites (slow #2)
+    const findBtn = (label: string) =>
+      Array.from(root.querySelectorAll('button')).find(b => b.textContent?.trim() === label)!;
+    findBtn('作废').click();
+    await nextTick();
+    await vi.advanceTimersByTimeAsync(5100);
+    // Slow #2 is now in flight; confirm revoke -> revoke succeeds & triggers loadInvites #3 (newer)
+    resolveConfirm(true);
+    await Promise.resolve();
+    await Promise.resolve();
+    await nextTick();
+    await Promise.resolve();
+    await nextTick();
+    await nextTick();
+    expect(revoke).toHaveBeenCalledTimes(1);
+    expect(root.textContent).toContain('NEWER123');
+
+    // Now stale slow #2 resolves AFTER #3 -> loadSeq must ignore it!
+    resolveSlow({ ...page, codes: [{ ...activeInvite, id: 'stale', code: 'STALE999' }] });
+    await Promise.resolve();
+    await nextTick();
+    expect(root.textContent).toContain('NEWER123');
+    expect(root.textContent).not.toContain('STALE999');
+
+    // Revoke NEWER123 where follow-up loadInvites #4 fails -> must NOT fire '邀请码已作废' toast
+    const site = useSiteStore(pinia);
+    site.toasts = [];
+    findBtn('作废').click();
+    await nextTick();
+    resolveConfirm(true);
+    await Promise.resolve();
+    await Promise.resolve();
+    await nextTick();
+    await Promise.resolve();
+    await nextTick();
+    expect(revoke).toHaveBeenCalledTimes(2);
+    expect(root.textContent).toContain('加载邀请码失败');
+    expect(site.toasts.some(t => t.message.includes('邀请码已作废'))).toBe(false);
+  } finally {
+    app.unmount();
+    list.mockRestore();
+    revoke.mockRestore();
+    vi.useRealTimers();
   }
 });

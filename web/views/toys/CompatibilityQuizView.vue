@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue';
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue';
 import { confirmAction } from '@web/composables/useConfirm';
 import { useFieldError } from '@web/composables/useFieldError';
 import { RouterLink, useRoute, useRouter } from 'vue-router';
@@ -91,6 +91,7 @@ const editingTitle = ref(false);
 const titleDraft = ref('');
 const savingTitle = ref(false);
 const titleError = ref('');
+const manualCopyUrl = ref('');
 const quizLeaderboard = ref<
   Array<{ id: string; takerName: string; score: number; correctCount: number; createdAt: string }>
 >([]);
@@ -189,29 +190,41 @@ async function submitCreate() {
   creating.value = true;
   try {
     const created = await api.createQuiz({ title, questions: normalized });
+    if (isUnmounted) return;
     site.notify('默契考验已发布', 'success');
     draftQuestions.value = createEmptyQuestions();
     await router.push(`/toys/quiz/${created.code}`);
   } catch (err) {
-    createError.value = err instanceof Error ? err.message : '发布失败';
+    if (!isUnmounted) {
+      createError.value = err instanceof Error ? err.message : '发布失败';
+    }
   } finally {
-    creating.value = false;
+    if (!isUnmounted) creating.value = false;
   }
 }
 
+let hubSeq = 0;
 let quizLoadSeq = 0;
+let saveTitleSeq = 0;
+let submitSeq = 0;
+let isUnmounted = false;
 
 async function loadHub() {
+  const seq = ++hubSeq;
   hubLoading.value = true;
   hubError.value = '';
   try {
     const res = await api.listQuizzes(24);
+    if (isUnmounted || seq !== hubSeq) return;
     quizzes.value = res.quizzes ?? [];
     schoolLeaderboard.value = res.leaderboard;
   } catch (err) {
+    if (isUnmounted || seq !== hubSeq) return;
     hubError.value = err instanceof Error ? err.message : '加载失败';
   } finally {
-    hubLoading.value = false;
+    if (!isUnmounted && seq === hubSeq) {
+      hubLoading.value = false;
+    }
   }
 }
 
@@ -223,20 +236,21 @@ async function loadQuiz(code: string) {
   submitError.value = '';
   editingTitle.value = false;
   titleError.value = '';
+  manualCopyUrl.value = '';
   chosenAnswers.value = Array(TOY_QUIZ_QUESTION_COUNT).fill(-1);
   try {
     const res = await api.getQuiz(code);
-    if (seq !== quizLoadSeq) return;
+    if (isUnmounted || seq !== quizLoadSeq) return;
     currentQuiz.value = res.quiz;
     isQuizOwner.value = Boolean(res.isOwner ?? (auth.isLoggedIn && res.quiz.authorId === auth.currentUid));
     quizLeaderboard.value = res.leaderboard;
   } catch (err) {
-    if (seq !== quizLoadSeq) return;
+    if (isUnmounted || seq !== quizLoadSeq) return;
     currentQuiz.value = null;
     isQuizOwner.value = false;
     quizError.value = err instanceof Error ? err.message : '默契考验不存在';
   } finally {
-    if (seq === quizLoadSeq) {
+    if (!isUnmounted && seq === quizLoadSeq) {
       quizLoading.value = false;
     }
   }
@@ -256,17 +270,26 @@ async function saveTitle() {
     titleError.value = '请输入标题';
     return;
   }
+  const quizId = currentQuiz.value.id;
+  const code = currentQuiz.value.code;
+  const seq = quizLoadSeq;
+  const curSaveSeq = ++saveTitleSeq;
   savingTitle.value = true;
   titleError.value = '';
   try {
-    const updated = await api.updateQuizTitle(currentQuiz.value.id, nextTitle);
+    const updated = await api.updateQuizTitle(quizId, nextTitle);
+    if (isUnmounted || seq !== quizLoadSeq || currentQuiz.value?.id !== quizId || currentQuiz.value?.code !== code) return;
     currentQuiz.value = { ...currentQuiz.value, title: updated.title };
     editingTitle.value = false;
     site.notify('标题已更新', 'success');
   } catch (err) {
-    titleError.value = err instanceof Error ? err.message : '修改失败';
+    if (!isUnmounted && seq === quizLoadSeq && currentQuiz.value?.id === quizId) {
+      titleError.value = err instanceof Error ? err.message : '修改失败';
+    }
   } finally {
-    savingTitle.value = false;
+    if (!isUnmounted && curSaveSeq === saveTitleSeq) {
+      savingTitle.value = false;
+    }
   }
 }
 
@@ -277,7 +300,7 @@ function goByInviteCode() {
 }
 
 async function submitAnswers() {
-  if (!currentQuiz.value) return;
+  if (!currentQuiz.value || submitting.value) return;
   submitError.value = '';
   if (!auth.isLoggedIn && !takerName.value.trim()) {
     submitError.value = '请填写你的昵称';
@@ -289,39 +312,90 @@ async function submitAnswers() {
     return;
   }
 
+  const code = currentQuiz.value.code;
+  const seq = quizLoadSeq;
+  const curSubmitSeq = ++submitSeq;
   submitting.value = true;
   try {
-    submitResult.value = await api.submitQuiz({
-      code: currentQuiz.value.code,
+    const result = await api.submitQuiz({
+      code,
       takerName: auth.isLoggedIn ? undefined : takerName.value.trim(),
       answers: chosenAnswers.value,
     });
-    site.notify(`得分 ${submitResult.value.score} 分`, 'success');
+    if (isUnmounted || seq !== quizLoadSeq || currentQuiz.value?.code !== code) return;
+    submitResult.value = result;
+    site.notify(`得分 ${result.score} 分`, 'success');
     // 刷新排行榜
-    const refreshed = await api.getQuiz(currentQuiz.value.code);
+    const refreshed = await api.getQuiz(code);
+    if (isUnmounted || seq !== quizLoadSeq || currentQuiz.value?.code !== code) return;
     currentQuiz.value = refreshed.quiz;
+    isQuizOwner.value = Boolean(refreshed.isOwner ?? (auth.isLoggedIn && refreshed.quiz.authorId === auth.currentUid));
     quizLeaderboard.value = refreshed.leaderboard;
   } catch (err) {
-    submitError.value = err instanceof Error ? err.message : '提交失败';
+    if (!isUnmounted && seq === quizLoadSeq && currentQuiz.value?.code === code) {
+      submitError.value = err instanceof Error ? err.message : '提交失败';
+    }
   } finally {
-    submitting.value = false;
+    if (!isUnmounted && curSubmitSeq === submitSeq) {
+      submitting.value = false;
+    }
   }
 }
 
 async function copyShareLink() {
   if (!currentQuiz.value) return;
   const url = formatUnicodeUrl(`${window.location.origin}/toys/quiz/${currentQuiz.value.code}`);
+  manualCopyUrl.value = '';
   try {
     await navigator.clipboard.writeText(url);
     site.notify('链接已复制', 'success');
   } catch {
-    site.notify('复制失败', 'error');
+    manualCopyUrl.value = url;
+    site.notify('请手动复制', 'info');
   }
 }
+
+function resetOwnerAndAsyncState() {
+  ++quizLoadSeq;
+  ++hubSeq;
+  ++saveTitleSeq;
+  ++submitSeq;
+  quizzes.value = [];
+  isQuizOwner.value = false;
+  editingTitle.value = false;
+  titleDraft.value = '';
+  titleError.value = '';
+  savingTitle.value = false;
+  submitting.value = false;
+  submitError.value = '';
+  manualCopyUrl.value = '';
+}
+
+watch(
+  () => auth.currentUid,
+  () => {
+    resetOwnerAndAsyncState();
+    if (!isPluginEnabled(site.config, 'toys')) return;
+    if (routeCode.value) {
+      void loadQuiz(routeCode.value);
+    } else if (!isCreateMode.value) {
+      void loadHub();
+    }
+  },
+  { flush: 'sync' }
+);
 
 watch(
   () => [route.params.code, route.query.create],
   () => {
+    ++quizLoadSeq;
+    ++hubSeq;
+    ++saveTitleSeq;
+    ++submitSeq;
+    savingTitle.value = false;
+    submitting.value = false;
+    submitError.value = '';
+    manualCopyUrl.value = '';
     if (!isPluginEnabled(site.config, 'toys')) return;
     if (routeCode.value) {
       void loadQuiz(routeCode.value);
@@ -346,6 +420,14 @@ onMounted(() => {
   } else {
     void loadHub();
   }
+});
+
+onUnmounted(() => {
+  isUnmounted = true;
+  hubSeq++;
+  quizLoadSeq++;
+  saveTitleSeq++;
+  submitSeq++;
 });
 </script>
 
@@ -511,6 +593,14 @@ onMounted(() => {
                 <span>复制链接</span>
               </button>
             </div>
+            <input
+              v-if="manualCopyUrl"
+              class="ds-input w-full font-mono text-[0.8125rem]"
+              readonly
+              aria-label="分享链接"
+              :value="manualCopyUrl"
+              @focus="($event.target as HTMLInputElement).select()"
+            />
           </div>
 
           <!-- 提交结果 -->

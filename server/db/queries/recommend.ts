@@ -22,6 +22,7 @@ import {
 } from '../../../../server/db/schema.js';
 import { getCachedSiteConfigRow } from '../../../../server/db/queries/config.js';
 import { isNotEffectivelyBannedOrNullSql } from '../../../../server/routes/ban-filter.js';
+import { loadPostTagsMap } from '../../../../server/services/blog-helpers.js';
 import { loadCustomTitlesForUsers } from '../../queries/custom-titles.js';
 import {
   canUserSeePost,
@@ -277,6 +278,11 @@ export async function listRecommendations(
       blockId: posts.blockId,
       parentId: posts.parentId,
       title: posts.title,
+      slug: sql<string | null>`${posts.slug}`.as('post_slug'),
+      seriesName: posts.seriesName,
+      scheduledAt: posts.scheduledAt,
+      tocEnabled: posts.tocEnabled,
+      customSeo: posts.customSeo,
       content: sql<string>`SUBSTRING(${posts.content} FROM 1 FOR 601)`.as('content'),
       mediaIds: posts.mediaIds,
       pollJson: posts.pollJson,
@@ -304,7 +310,7 @@ export async function listRecommendations(
       authorIsVerified: users.isVerified,
       authorIsBanned: users.isBanned,
       blockName: sql<string | null>`${blocks.name}`.as('block_name'),
-      blockSlug: blocks.slug,
+      blockSlug: sql<string | null>`${blocks.slug}`.as('block_slug'),
       blockIsPrivate: blocks.isPrivate,
       score: scoreExpr.as('score'),
     })
@@ -364,22 +370,24 @@ export async function listRecommendations(
       : `${nowMs}:${last.score ?? 0}:${last.id}`;
   }
 
-  /* 3. Batch-fetch custom titles & user flags ONLY for the final returned page (+ like/bookmark for pinned) */
+  /* 3. Batch-fetch custom titles, tags & user flags ONLY for the final returned page (+ like/bookmark/tags for pinned) */
   const likedSet = new Set<string>();
   const bookmarkedSet = new Set<string>();
   const pageAuthorIds = pageItems
     .filter((it) => !it.author.isAnonymous && it.author.id)
     .map((it) => it.author.id!);
+  const finalPostIds = [
+    ...pageItems.map((it) => it.id),
+    ...pinned.filter((p): p is SerializedPostItem => p.type === 'post').map((p) => p.id),
+  ];
   const customTitlePromise = loadCustomTitlesForUsers(db, pageAuthorIds);
+  const tagsPromise = loadPostTagsMap(db, finalPostIds);
 
   if (user) {
-    const finalPostIds = [
-      ...pageItems.map((it) => it.id),
-      ...pinned.filter((p): p is SerializedPostItem => p.type === 'post').map((p) => p.id),
-    ];
     const pollVoteMap = new Map<string, number>();
-    const [customTitleMap] = await Promise.all([
+    const [customTitleMap, tagsMap] = await Promise.all([
       customTitlePromise,
+      tagsPromise,
       finalPostIds.length > 0
         ? Promise.all([
             (async () => {
@@ -422,6 +430,7 @@ export async function listRecommendations(
       if (!it.author.isAnonymous && it.author.id) {
         it.author.customTitles = customTitleMap.get(it.author.id) ?? [];
       }
+      it.tags = tagsMap.get(it.id) ?? [];
       it.liked = likedSet.has(it.id);
       it.bookmarked = bookmarkedSet.has(it.id);
       it.votedIndex = pollVoteMap.get(it.id) ?? null;
@@ -429,15 +438,22 @@ export async function listRecommendations(
     }
     for (const p of pinned) {
       if (p.type === 'post') {
+        if (p.tags.length === 0) p.tags = tagsMap.get(p.id) ?? [];
         p.liked = likedSet.has(p.id);
         p.bookmarked = bookmarkedSet.has(p.id);
       }
     }
   } else {
-    const customTitleMap = await customTitlePromise;
+    const [customTitleMap, tagsMap] = await Promise.all([customTitlePromise, tagsPromise]);
     for (const it of pageItems) {
       if (!it.author.isAnonymous && it.author.id) {
         it.author.customTitles = customTitleMap.get(it.author.id) ?? [];
+      }
+      it.tags = tagsMap.get(it.id) ?? [];
+    }
+    for (const p of pinned) {
+      if (p.type === 'post' && p.tags.length === 0) {
+        p.tags = tagsMap.get(p.id) ?? [];
       }
     }
   }

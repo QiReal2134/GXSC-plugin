@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue';
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue';
 import { api, apiRequest, ApiError } from '@web/api/client';
 import { confirmAction } from '@web/composables/useConfirm';
 import { useSiteStore } from '@web/stores/site';
@@ -58,32 +58,63 @@ function syncMaxUsesInput() {
   }
 }
 
-async function loadInvites(append = false) {
-  if (!site.isPluginEnabled('invites')) return;
+let loadSeq = 0;
+let isUnmounted = false;
+
+function isActiveInvite(item: InviteItem, refNow = Math.max(now.value, Date.now())): boolean {
+  if (item.isRevoked) return false;
+  if (item.expiresAt && new Date(item.expiresAt).getTime() <= refNow) return false;
+  if (item.usedCount >= item.maxUses) return false;
+  return true;
+}
+
+async function loadInvites(append = false): Promise<boolean> {
+  if (!site.isPluginEnabled('invites') || isUnmounted) return false;
+  const seq = ++loadSeq;
   loading.value = true;
   errorMsg.value = '';
   try {
     const res: InvitePage = append
       ? await apiRequest<InvitePage>('/api/auth/invites', { query: { historyBefore: historyCursor.value }, fresh: true })
       : await api.listInvites();
+    if (isUnmounted || seq !== loadSeq) return false;
     if (!Array.isArray(res?.codes)) throw new Error('Invalid invite list');
+    const refNow = Math.max(now.value, Date.now());
+    const activeItems = res.codes.filter(item => isActiveInvite(item, refNow));
+    const derivedActiveCount = activeItems.length;
+    const derivedAllocated = activeItems.reduce(
+      (sum, item) => sum + Math.max(0, Number(item.maxUses) - Number(item.usedCount)),
+      0,
+    );
+    const nextActiveCount = res.activeCount ?? derivedActiveCount;
+    const nextAllocatable =
+      res.allocatable !== undefined
+        ? res.allocatable
+        : res.remaining === null
+          ? null
+          : Math.max(0, res.remaining - derivedAllocated);
     loaded.value = true;
     quota.value = res.quota;
     usedCount.value = res.usedCount;
     remaining.value = res.remaining;
-    allocatable.value = res.allocatable ?? res.remaining;
+    allocatable.value = nextAllocatable;
     historyCursor.value = res.historyCursor ?? null;
-    activeCount.value = res.activeCount ?? 0;
+    activeCount.value = nextActiveCount;
     if (append) {
       const older = codes.value.filter(item => statusLabel(item).tone !== 'ok');
-      const rows = [...res.codes.slice(0, activeCount.value), ...older, ...res.codes.slice(activeCount.value)];
+      const rows = [...res.codes.slice(0, nextActiveCount), ...older, ...res.codes.slice(nextActiveCount)];
       codes.value = [...new Map(rows.map(item => [item.id, item])).values()];
     } else codes.value = res.codes;
     syncMaxUsesInput();
+    return true;
   } catch (err) {
+    if (isUnmounted || seq !== loadSeq) return false;
     errorMsg.value = err instanceof ApiError ? err.message : '加载邀请码失败';
+    return false;
   } finally {
-    loading.value = false;
+    if (!isUnmounted && seq === loadSeq) {
+      loading.value = false;
+    }
   }
 }
 
@@ -108,6 +139,7 @@ async function handleCreate() {
       maxUses: count,
       note: note.value.trim() || undefined,
     });
+    if (isUnmounted) return;
     codes.value = [res.invite, ...codes.value];
     if (allocatable.value !== null) allocatable.value = Math.max(0, allocatable.value - count);
     activeCount.value++;
@@ -118,9 +150,11 @@ async function handleCreate() {
     note.value = '';
     site.notify('已生成邀请码', 'success');
   } catch (err) {
-    errorMsg.value = err instanceof ApiError ? err.message : '生成邀请码失败';
+    if (!isUnmounted) {
+      errorMsg.value = err instanceof ApiError ? err.message : '生成邀请码失败';
+    }
   } finally {
-    creating.value = false;
+    if (!isUnmounted) creating.value = false;
   }
 }
 
@@ -132,22 +166,28 @@ async function handleRevoke(item: InviteItem) {
     confirmText: '作废',
     danger: true,
   });
-  if (!ok || !site.isPluginEnabled('invites')) return;
+  if (!ok || isUnmounted || !site.isPluginEnabled('invites')) return;
   const next = new Set(revokingIds.value);
   next.add(item.id);
   revokingIds.value = next;
   try {
     await api.revokeInvite(item.id);
+    if (isUnmounted) return;
     item.isRevoked = true;
-    await loadInvites();
+    const refreshed = await loadInvites();
+    if (isUnmounted || !refreshed) return;
     syncMaxUsesInput();
     site.notify('邀请码已作废', 'info');
   } catch (err) {
-    site.notify(err instanceof ApiError ? err.message : '操作失败', 'error');
+    if (!isUnmounted) {
+      site.notify(err instanceof ApiError ? err.message : '操作失败', 'error');
+    }
   } finally {
-    const cleaned = new Set(revokingIds.value);
-    cleaned.delete(item.id);
-    revokingIds.value = cleaned;
+    if (!isUnmounted) {
+      const cleaned = new Set(revokingIds.value);
+      cleaned.delete(item.id);
+      revokingIds.value = cleaned;
+    }
   }
 }
 
@@ -220,6 +260,11 @@ watch(codes, (rows, _, onCleanup) => {
 
 onMounted(() => {
   void loadInvites();
+});
+
+onUnmounted(() => {
+  isUnmounted = true;
+  loadSeq++;
 });
 </script>
 

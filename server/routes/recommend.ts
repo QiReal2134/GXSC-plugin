@@ -11,6 +11,7 @@ import { pinnedItems, votes } from '../../../server/db/schema';
 import { checkRouteRateLimit } from '../../../server/middleware/rate-limit';
 import { randomId } from '../../../server/services/password';
 import { fail, hydrateApprovedMediaMap, ok, parseJsonBody, parseQuery, writeAudit, type AppDeps, type AppHonoEnv } from '../../../server/routes/context';
+import { normalizePollObject } from '../../../server/routes/posts';
 
 function enrichFlatPostFields(
   item: SerializedPostItem,
@@ -19,11 +20,13 @@ function enrichFlatPostFields(
   const media = item.mediaIds
     .map((id) => mediaMap.get(id))
     .filter((m): m is NonNullable<typeof m> => Boolean(m));
+  const poll = normalizePollObject(item.poll);
 
   return {
     ...item,
     viewCount: Number(item.viewCount ?? 0),
     media,
+    poll,
     blockId: item.block?.id ?? null,
     blockSlug: item.block?.slug ?? null,
     blockName: item.block?.name ?? null,

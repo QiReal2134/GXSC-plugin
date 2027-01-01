@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onMounted, ref } from 'vue';
+import { onMounted, onUnmounted, ref, watch } from 'vue';
 import { RouterLink, useRouter } from 'vue-router';
 import { api } from '@web/api/client';
 import { isPluginEnabled } from '@shared/plugins';
@@ -50,23 +50,50 @@ function goChallengeCreate() {
   router.push('/toys/ama?create=1');
 }
 
+let previewSeq = 0;
+let isUnmounted = false;
+
 async function loadPreview() {
   if (!isPluginEnabled(site.config, 'toys')) return;
+  const seq = ++previewSeq;
   previewLoading.value = true;
   previewError.value = '';
   try {
     const [quizRes, amaRes] = await Promise.all([api.listQuizzes(6), api.listChallenges(6)]);
+    if (isUnmounted || seq !== previewSeq) return;
     recentQuizzes.value = quizRes.quizzes ?? [];
     recentChallenges.value = amaRes.items ?? [];
   } catch (err) {
+    if (isUnmounted || seq !== previewSeq) return;
     previewError.value = err instanceof Error ? err.message : '加载失败';
   } finally {
-    previewLoading.value = false;
+    if (!isUnmounted && seq === previewSeq) {
+      previewLoading.value = false;
+    }
   }
 }
 
+watch(
+  () => auth.currentUid,
+  () => {
+    ++previewSeq;
+    recentQuizzes.value = [];
+    previewError.value = '';
+    previewLoading.value = false;
+    if (isPluginEnabled(site.config, 'toys')) {
+      void loadPreview();
+    }
+  },
+  { flush: 'sync' }
+);
+
 onMounted(() => {
   void loadPreview();
+});
+
+onUnmounted(() => {
+  isUnmounted = true;
+  previewSeq++;
 });
 </script>
 

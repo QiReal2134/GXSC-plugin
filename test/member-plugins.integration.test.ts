@@ -176,4 +176,17 @@ describe('member plugin dependencies', () => {
     expect((await h.api('auth/invites', 'GET', undefined, 'member')).body.data).toMatchObject({ quota: 15, usedCount: 2, remaining: 13 });
     expect((await h.register('lastuse', code)).status).toBe(200);
   });
+
+  it('enforces per-user route rate limits on GET /api/auth/invites (60/min) and DELETE /api/auth/invites/:id (30/min) (PLG-BE-7)', async () => {
+    const h = await harness();
+    for (let i = 0; i < 60; i += 1) {
+      expect((await h.api('auth/invites', 'GET', undefined, 'member')).status).toBe(200);
+    }
+    expect((await h.api('auth/invites', 'GET', undefined, 'member')).status).toBe(429);
+
+    for (let i = 0; i < 30; i += 1) {
+      expect((await h.api(`auth/invites/nonexistent_${i}`, 'DELETE', undefined, 'member')).status).toBe(404);
+    }
+    expect((await h.api('auth/invites/nonexistent_over', 'DELETE', undefined, 'member')).status).toBe(429);
+  });
 });

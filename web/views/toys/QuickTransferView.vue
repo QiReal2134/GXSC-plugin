@@ -44,6 +44,7 @@ const fetchedItem = ref<{
 } | null>(null);
 
 const fileInputRef = ref<HTMLInputElement | null>(null);
+const manualCopy = ref<{ scope: 'send' | 'receive'; label: string; text: string } | null>(null);
 
 function formatSize(bytes?: number | null): string {
   if (!bytes || bytes <= 0) return '0 B';
@@ -128,6 +129,7 @@ watch(lookupCode, () => {
   loadingLookup.value = false;
   fetchedItem.value = null;
   lookupError.value = '';
+  if (manualCopy.value?.scope === 'receive') manualCopy.value = null;
 }, { flush: 'sync' });
 
 async function fetchByCode(rawCode?: string) {
@@ -156,12 +158,14 @@ async function fetchByCode(rawCode?: string) {
   }
 }
 
-async function copyText(val: string, label = '已复制') {
+async function copyText(val: string, label = '已复制', scope: 'send' | 'receive' = 'send') {
+  manualCopy.value = null;
   try {
     await navigator.clipboard.writeText(val);
     site.notify(label, 'success');
   } catch {
-    site.notify('复制失败', 'error');
+    manualCopy.value = { scope, label: label.replace(/已复制$/, '') || '内容', text: val };
+    site.notify('请手动复制', 'info');
   }
 }
 
@@ -251,7 +255,7 @@ watch(
           <button
             type="button"
             class="ds-btn ds-btn--primary ds-btn--sm"
-            @click="copyText(createdResult.code, '取件码已复制')"
+            @click="copyText(createdResult.code, '取件码已复制', 'send')"
           >
             <IconSvg name="copy" :size="15" />
             <span>复制取件码</span>
@@ -259,7 +263,7 @@ watch(
           <button
             type="button"
             class="ds-btn ds-btn--sm"
-            @click="copyText(createdShareUrl, '直达链接已复制')"
+            @click="copyText(createdShareUrl, '直达链接已复制', 'send')"
           >
             <IconSvg name="share" :size="15" />
             <span>复制直达链接</span>
@@ -267,11 +271,19 @@ watch(
           <button
             type="button"
             class="ds-btn ds-btn--ghost ds-btn--sm"
-            @click="createdResult = null"
+            @click="createdResult = null; manualCopy = null"
           >
             继续发送
           </button>
         </div>
+        <input
+          v-if="manualCopy?.scope === 'send'"
+          class="ds-input w-full font-mono text-[0.8125rem]"
+          readonly
+          :aria-label="manualCopy.label"
+          :value="manualCopy.text"
+          @focus="($event.target as HTMLInputElement).select()"
+        />
       </div>
 
       <form v-else class="space-y-4" @submit.prevent="submitSend">
@@ -374,12 +386,21 @@ watch(
             <button
               type="button"
               class="ds-btn ds-btn--sm"
-              @click="copyText(fetchedItem.textContent!, '内容已复制')"
+              @click="copyText(fetchedItem.textContent!, '内容已复制', 'receive')"
             >
               <IconSvg name="copy" :size="14" />
               <span>复制</span>
             </button>
           </div>
+          <textarea
+            v-if="manualCopy?.scope === 'receive'"
+            rows="3"
+            class="ds-textarea w-full font-mono text-[0.8125rem]"
+            readonly
+            :aria-label="manualCopy.label"
+            :value="manualCopy.text"
+            @focus="($event.target as HTMLTextAreaElement).select()"
+          />
           <pre class="p-4 rounded-[var(--ds-radius-md)] bg-[var(--ds-color-surface-soft)] text-[0.875rem] font-mono whitespace-pre-wrap break-all overflow-x-auto max-h-[420px]">{{ fetchedItem.textContent }}</pre>
         </div>
 

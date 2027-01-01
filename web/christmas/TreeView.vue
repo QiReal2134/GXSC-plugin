@@ -97,8 +97,8 @@ async function choosePhoto(event: Event) {
     ctx.fillRect(0, 0, 96, 96);
     ctx.drawImage(image, (image.naturalWidth-side)/2, (image.naturalHeight-side)/2, side, side, 0, 0, 96, 96);
     if (version === generation) avatar.value = canvas.toDataURL('image/jpeg', 0.82);
-  } catch { error.value = '头像读取失败'; }
-  finally { URL.revokeObjectURL(url); uploading.value = false; }
+  } catch { if (version === generation) error.value = '头像读取失败'; }
+  finally { URL.revokeObjectURL(url); if (version === generation) uploading.value = false; }
 }
 
 let generation = 0;
@@ -157,6 +157,7 @@ watch([code, () => auth.isLoggedIn && auth.user?.id], () => {
   page.value = 0;
   draft.value = '';
   busy.value = false;
+  uploading.value = false;
   void load();
 }, { immediate: true });
 onBeforeUnmount(() => { generation++; clearTimeout(timer); });

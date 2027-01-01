@@ -148,7 +148,7 @@ it('requires a separate send after selecting a DM recipient', async () => {
   await mount(Messages, '/messages');
   button('新私信').click();
   await flush();
-  fill('[aria-label="对方手机号或昵称"]', 'Alex');
+  fill('[aria-label="对方用户名或昵称"], [aria-label="对方手机号或昵称"]', 'Alex');
   const input = fill('[aria-label="新私信内容"]', 'hello');
   input.form!.dispatchEvent(new Event('submit'));
   await flush();
