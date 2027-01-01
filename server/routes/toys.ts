@@ -1001,6 +1001,12 @@ export function createToysRoutes(deps: AppDeps) {
           return fail(c, ERROR_CODES.NOT_FOUND, '默契考验不存在', 404);
         }
 
+        // The shared schema allows up to four choices, but each question can have fewer.
+        if (parsed.data.answers.length !== quiz.questionsJson.length ||
+          quiz.questionsJson.some((q, idx) => parsed.data.answers[idx]! >= q.options.length)) {
+          return fail(c, ERROR_CODES.INVALID_OPTION, '答卷包含无效选项', 400);
+        }
+
         const takerName = (user?.name || parsed.data.takerName || '').trim();
         if (!takerName) {
           return fail(c, ERROR_CODES.INVALID_INPUT, '请填写你的昵称', 400);

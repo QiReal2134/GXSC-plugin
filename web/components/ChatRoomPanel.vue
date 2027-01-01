@@ -95,6 +95,7 @@ let pollDelayMs = POLL_MIN_MS;
 let pollingSeq: number | null = null;
 const recalledIds = new Set<string>();
 let loadSeq = 0;
+let sessionSeq = 0;
 let transportGen = 0;
 let latestCursor: MessageCursor | null = null;
 let isUnmounted = false;
@@ -172,7 +173,9 @@ async function loadInitialMessages() {
     if (isUnmounted || seq !== loadSeq) return;
     const list = res.items || res.messages || [];
     const sliced = list.slice(-MAX_BUFFER_MESSAGES);
-    messages.value = sliced.map(withRecall);
+    // A receipt or broadcast may have arrived while the initial request was pending.
+    messages.value = mergeMessages(sliced.map(withRecall), messages.value).slice(-MAX_BUFFER_MESSAGES);
+    applyRecalledIds(res.deletedIds ?? []);
     latestCursor = pageCursor(sliced);
     hasMoreOlder.value = Boolean(res.hasMore && list.length > 0);
     scrollToBottom();
@@ -182,7 +185,11 @@ async function loadInitialMessages() {
     loadError.value = msg;
     site.notify(msg, 'error');
   } finally {
-    if (!isUnmounted && seq === loadSeq) loading.value = false;
+    if (!isUnmounted && seq === loadSeq) {
+      loading.value = false;
+      // A manual reload can invalidate the in-flight poll responsible for scheduling the next one.
+      schedulePoll();
+    }
   }
 }
 
@@ -211,11 +218,12 @@ async function loadOlderMessages() {
     const merged = mergeMessages(list.map(withRecall), messages.value);
     if (merged.length > MAX_BUFFER_MESSAGES) browsingHistory.value = true;
     messages.value = merged.slice(0, MAX_BUFFER_MESSAGES);
+    applyRecalledIds(res.deletedIds ?? []);
     hasMoreOlder.value = Boolean(res.hasMore && list.length);
     await nextTick();
     if (el && anchor && seq === loadSeq) el.scrollTop += anchor.offsetTop - oldTop;
   } catch (err) {
-    if (isUnmounted) return;
+    if (isUnmounted || seq !== loadSeq) return;
     if (err instanceof ApiError && err.code === 'LOGIN_WALL_REQUIRED') {
       auth.openAuthModal('login', '请先登录');
     } else {
@@ -447,6 +455,7 @@ async function sendMessage() {
     return;
   }
   const draft = draftText.value;
+  const session = sessionSeq;
   const reply = replyTarget.value;
   const text = draft.trim();
   if (!text || sending.value) return;
@@ -458,7 +467,7 @@ async function sendMessage() {
       content: text,
       replyToId: replyTarget.value?.id || null,
     });
-    if (isUnmounted) return;
+    if (isUnmounted || session !== sessionSeq) return;
     if (draftText.value === draft && replyTarget.value === reply) {
       draftText.value = '';
       replyTarget.value = null;
@@ -471,27 +480,28 @@ async function sendMessage() {
       }
     }
   } catch (err) {
-    if (isUnmounted) return;
+    if (isUnmounted || session !== sessionSeq) return;
     site.notify(err instanceof ApiError ? err.message : '发送失败', 'error');
   } finally {
-    if (!isUnmounted) sending.value = false;
+    if (!isUnmounted && session === sessionSeq) sending.value = false;
   }
 }
 
 async function recallMessage(msg: ChatMessageItem) {
+  const session = sessionSeq;
   const ok = await confirmAction({
     title: '撤回消息',
     message: '确定撤回这条消息吗？',
     confirmText: '撤回',
     danger: true,
   });
-  if (!ok || isUnmounted) return;
+  if (!ok || isUnmounted || session !== sessionSeq) return;
   try {
     await api.recallChatMessage(msg.id);
-    if (isUnmounted) return;
+    if (isUnmounted || session !== sessionSeq) return;
     applyRecalledIds([msg.id]);
   } catch (err) {
-    if (isUnmounted) return;
+    if (isUnmounted || session !== sessionSeq) return;
     site.notify(err instanceof ApiError ? err.message : '撤回失败', 'error');
   }
 }
@@ -512,9 +522,15 @@ function onVisibilityChange() {
 }
 
 watch(
-  () => [auth.currentUid, chatEnabled.value] as const,
-  ([, enabled]) => {
+  [() => auth.currentUid, chatEnabled, isReadOnlyGuest, () => auth.isLoggedIn],
+  ([uid, enabled], [previous]) => {
     if (isUnmounted) return;
+    ++sessionSeq;
+    if (previous && previous !== uid) draftText.value = '';
+    sending.value = false;
+    reportMsgId.value = null;
+    profileUserId.value = null;
+    actionId.value = null;
     ++transportGen;
     stopPolling();
     void disconnectRealtime();

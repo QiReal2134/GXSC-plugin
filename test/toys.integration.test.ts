@@ -277,7 +277,7 @@ describe('Toys Section Integration Suite (Quick Transfer / Quiz / Truth Challeng
     // 登录后创建 10 题
     const questions = Array.from({ length: 10 }, (_, i) => ({
       prompt: `关于我的第 ${i + 1} 题`,
-      options: ['选项A', '选项B', '选项C', '选项D'],
+      options: i === 0 ? ['选项A', '选项B'] : ['选项A', '选项B', '选项C', '选项D'],
       correctIndex: i % 4,
     }));
     const createRes = await h.req('/api/toys/quiz', {
@@ -296,6 +296,12 @@ describe('Toys Section Integration Suite (Quick Transfer / Quiz / Truth Challeng
     }>;
     expect(getEnv.data!.quiz.questions).toHaveLength(10);
     expect(getEnv.data!.quiz.questions[0]!.correctIndex).toBeUndefined();
+
+    // An invalid option must not consume the first leaderboard attempt.
+    const invalid = await h.req('/api/toys/quiz/submit', {
+      body: { code, takerName: '小明', answers: [2, ...questions.slice(1).map(q => q.correctIndex)] },
+    });
+    expect(invalid.status).toBe(400);
 
     // 游客提交答卷（故意答对 8 题，错 2 题）
     const answers = questions.map((q, i) => (i < 8 ? q.correctIndex : (q.correctIndex + 1) % 4));

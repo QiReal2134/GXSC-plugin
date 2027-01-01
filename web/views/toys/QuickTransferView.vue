@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue';
+import { computed, onBeforeUnmount, ref, watch } from 'vue';
 import { RouterLink, useRoute, useRouter } from 'vue-router';
 import { api } from '@web/api/client';
 import { useSiteStore } from '@web/stores/site';
@@ -124,6 +124,7 @@ async function submitSend() {
 }
 
 let lookupSeq = 0;
+onBeforeUnmount(() => { lookupSeq++; });
 watch(lookupCode, () => {
   lookupSeq++;
   loadingLookup.value = false;
@@ -135,6 +136,7 @@ watch(lookupCode, () => {
 async function fetchByCode(rawCode?: string) {
   if (!isPluginEnabled(site.config, 'toys')) return;
   const seq = ++lookupSeq;
+  const path = route.path;
   const code = (rawCode ?? lookupCode.value).trim();
   if (!/^\d{6}$/.test(code)) {
     lookupError.value = '请输入 6 位数字取件码';
@@ -145,7 +147,7 @@ async function fetchByCode(rawCode?: string) {
   fetchedItem.value = null;
   try {
     const item = await api.getTransfer(code);
-    if (seq !== lookupSeq) return;
+    if (seq !== lookupSeq || route.path !== path) return;
     fetchedItem.value = item;
     if (route.params.code !== code) {
       router.replace(`/toys/transfer/${code}`);

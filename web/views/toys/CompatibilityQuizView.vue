@@ -152,6 +152,7 @@ async function fillSampleQuestions() {
 }
 
 async function submitCreate() {
+  if (creating.value) return;
   clearError();
   const title = createTitle.value.trim();
   if (!title) {
@@ -187,19 +188,20 @@ async function submitCreate() {
     });
   }
 
+  const seq = quizLoadSeq;
   creating.value = true;
   try {
     const created = await api.createQuiz({ title, questions: normalized });
-    if (isUnmounted) return;
+    if (isUnmounted || seq !== quizLoadSeq || !isCreateMode.value) return;
     site.notify('默契考验已发布', 'success');
     draftQuestions.value = createEmptyQuestions();
     await router.push(`/toys/quiz/${created.code}`);
   } catch (err) {
-    if (!isUnmounted) {
+    if (!isUnmounted && seq === quizLoadSeq) {
       createError.value = err instanceof Error ? err.message : '发布失败';
     }
   } finally {
-    if (!isUnmounted) creating.value = false;
+    if (!isUnmounted && seq === quizLoadSeq) creating.value = false;
   }
 }
 
@@ -373,8 +375,15 @@ function resetOwnerAndAsyncState() {
 
 watch(
   () => auth.currentUid,
-  () => {
+  (_, previous) => {
     resetOwnerAndAsyncState();
+    creating.value = false;
+    clearError();
+    if (previous) {
+      createTitle.value = '';
+      draftQuestions.value = createEmptyQuestions();
+      inviteCodeInput.value = '';
+    }
     if (!isPluginEnabled(site.config, 'toys')) return;
     if (routeCode.value) {
       void loadQuiz(routeCode.value);
@@ -386,12 +395,14 @@ watch(
 );
 
 watch(
-  () => [route.params.code, route.query.create],
+  [routeCode, isCreateMode],
   () => {
     ++quizLoadSeq;
     ++hubSeq;
     ++saveTitleSeq;
     ++submitSeq;
+    creating.value = false;
+    clearError();
     savingTitle.value = false;
     submitting.value = false;
     submitError.value = '';

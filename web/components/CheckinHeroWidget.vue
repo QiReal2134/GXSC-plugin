@@ -118,17 +118,16 @@ async function loadStatus(force = false) {
     const fresh = await api.getCheckinStatus({ fresh: force });
     if (seq !== statusSeq || uid !== auth.currentUid || !auth.isLoggedIn || !checkinEnabled.value) return;
     status.value = fresh;
-    if (fresh.checkedInToday) {
-      auth.updateLocalExpLevel({
-        checkedInToday: true,
-        lastCheckinDate: fresh.lastCheckinDate ?? fresh.todayRecord?.checkinDate ?? lastDateKey,
-        checkinStreak: fresh.streak,
-        totalCheckins: fresh.totalCheckins,
-        todayLuck: fresh.todayRecord?.luckValue ?? null,
-        todayLuckTier: fresh.todayRecord?.luckTier || getLuckTier(fresh.todayRecord?.luckValue),
-        dailyQuote: fresh.todayRecord?.dailyQuote ?? null,
-      });
-    }
+    const record = fresh.checkedInToday ? fresh.todayRecord : null;
+    auth.updateLocalExpLevel({
+      checkedInToday: fresh.checkedInToday,
+      lastCheckinDate: fresh.lastCheckinDate ?? record?.checkinDate ?? (fresh.checkedInToday ? lastDateKey : null),
+      checkinStreak: fresh.streak,
+      totalCheckins: fresh.totalCheckins,
+      todayLuck: record?.luckValue ?? null,
+      todayLuckTier: record ? record.luckTier || getLuckTier(record.luckValue) : '',
+      dailyQuote: record?.dailyQuote ?? null,
+    });
   } catch {
     // ignore transient fetch errors
   }
@@ -142,10 +141,17 @@ async function handleCheckin() {
   }
   if (submitting.value || checkedInToday.value) return;
   const uid = auth.currentUid;
+  const submittedDate = getShanghaiDateKey();
   submitting.value = true;
   try {
     const res = await api.doCheckin();
     if (uid !== auth.currentUid || !auth.isLoggedIn || !checkinEnabled.value) return;
+    // The request may have committed on either side of midnight. Read today's status again.
+    if (submittedDate !== getShanghaiDateKey()) {
+      if (site.isPluginEnabled('levels')) auth.updateLocalExpLevel({ exp: res.exp, level: res.level });
+      if (!refreshDateRollover()) await loadStatus(true);
+      return;
+    }
     ++statusSeq;
     const resolvedLuckTier = res.luckTier || getLuckTier(res.luckValue);
     auth.updateLocalExpLevel({

@@ -101,7 +101,7 @@ async function loadInvites(append = false): Promise<boolean> {
     historyCursor.value = res.historyCursor ?? null;
     activeCount.value = nextActiveCount;
     if (append) {
-      const older = codes.value.filter(item => statusLabel(item).tone !== 'ok');
+      const older = codes.value.filter(item => !isActiveInvite(item));
       const rows = [...res.codes.slice(0, nextActiveCount), ...older, ...res.codes.slice(nextActiveCount)];
       codes.value = [...new Map(rows.map(item => [item.id, item])).values()];
     } else codes.value = res.codes;
@@ -140,6 +140,7 @@ async function handleCreate() {
       note: note.value.trim() || undefined,
     });
     if (isUnmounted) return;
+    const quotaChanged = quota.value !== res.quota || usedCount.value !== res.usedCount;
     codes.value = [res.invite, ...codes.value];
     if (allocatable.value !== null) allocatable.value = Math.max(0, allocatable.value - count);
     activeCount.value++;
@@ -149,6 +150,7 @@ async function handleCreate() {
     syncMaxUsesInput();
     note.value = '';
     site.notify('已生成邀请码', 'success');
+    if (quotaChanged) await loadInvites();
   } catch (err) {
     if (!isUnmounted) {
       errorMsg.value = err instanceof ApiError ? err.message : '生成邀请码失败';
@@ -228,6 +230,7 @@ function statusLabel(item: InviteItem): { text: string; tone: 'ok' | 'muted' | '
     return { text: '已过期', tone: 'muted' };
   }
   if (item.usedCount >= item.maxUses) return { text: '已用完', tone: 'muted' };
+  if (remaining.value === 0) return { text: '名额已用完', tone: 'muted' };
   return { text: '可用', tone: 'ok' };
 }
 
@@ -367,8 +370,9 @@ onUnmounted(() => {
             </span>
           </div>
 
-          <div v-if="statusLabel(item).tone === 'ok'" role="group" :aria-label="`邀请码 ${item.code}`" class="invite-actions">
+          <div v-if="isActiveInvite(item)" role="group" :aria-label="`邀请码 ${item.code}`" class="invite-actions">
             <button
+              v-if="remaining !== 0"
               type="button"
               class="ds-btn ds-btn--ghost ds-btn--sm"
               :disabled="revokingIds.has(item.id)"
@@ -377,6 +381,7 @@ onUnmounted(() => {
               复制码
             </button>
             <button
+              v-if="remaining !== 0"
               type="button"
               class="ds-btn ds-btn--ghost ds-btn--sm"
               :disabled="revokingIds.has(item.id)"
@@ -385,7 +390,7 @@ onUnmounted(() => {
               复制链接
             </button>
             <button
-              v-if="qrSource"
+              v-if="qrSource && remaining !== 0"
               type="button"
               class="ds-btn ds-btn--ghost ds-btn--sm"
               :aria-expanded="qrId === item.id"
@@ -413,7 +418,7 @@ onUnmounted(() => {
             <figure v-if="qrId === item.id" class="w-full flex flex-col items-center gap-1.5 text-sm">
               <img v-if="qrImage" :src="qrImage" class="max-w-full h-auto" alt="邀请注册二维码" />
               <p v-else role="alert">二维码生成失败</p>
-              <figcaption v-if="qrImage">扫码加入 · 还可邀请 {{ item.maxUses - item.usedCount }} 人</figcaption>
+              <figcaption v-if="qrImage">扫码加入 · 还可邀请 {{ Math.min(item.maxUses - item.usedCount, remaining ?? item.maxUses) }} 人</figcaption>
             </figure>
           </template>
         </div>

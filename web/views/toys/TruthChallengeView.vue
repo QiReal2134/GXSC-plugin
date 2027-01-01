@@ -83,29 +83,31 @@ function startCreate() {
 }
 
 async function submitCreate() {
+  if (creating.value) return;
   createError.value = '';
   const theme = createTheme.value.trim();
   if (!theme) {
     createError.value = '请填写挑战主题';
     return;
   }
+  const seq = challengeLoadSeq;
   creating.value = true;
   try {
     const created = await api.createChallenge({
       theme,
       description: createDesc.value.trim(),
     });
-    if (isUnmounted) return;
+    if (isUnmounted || seq !== challengeLoadSeq || !isCreateMode.value) return;
     createTheme.value = '';
     createDesc.value = '';
     site.notify('挑战已发起', 'success');
     await router.push(`/toys/ama/${created.code}`);
   } catch (err) {
-    if (!isUnmounted) {
+    if (!isUnmounted && seq === challengeLoadSeq) {
       createError.value = err instanceof Error ? err.message : '创建失败';
     }
   } finally {
-    if (!isUnmounted) creating.value = false;
+    if (!isUnmounted && seq === challengeLoadSeq) creating.value = false;
   }
 }
 
@@ -160,7 +162,8 @@ async function loadChallenge(code: string) {
 async function submitAsk() {
   if (!challenge.value || asking.value) return;
   askError.value = '';
-  const content = askText.value.trim();
+  const draft = askText.value;
+  const content = draft.trim();
   if (!content) {
     askError.value = '请输入匿名提问内容';
     return;
@@ -172,7 +175,7 @@ async function submitAsk() {
   try {
     await api.askChallengeQuestion({ code, content });
     if (isUnmounted || seq !== challengeLoadSeq || challenge.value?.code !== code) return;
-    askText.value = '';
+    if (askText.value === draft) askText.value = '';
     site.notify('已提问', 'success');
     await loadChallenge(code);
   } catch (err) {
@@ -269,8 +272,15 @@ function resetPrivateAndPendingState() {
 
 watch(
   () => auth.currentUid,
-  () => {
+  (_, previous) => {
     resetPrivateAndPendingState();
+    creating.value = false;
+    createError.value = '';
+    if (previous) {
+      createTheme.value = '';
+      createDesc.value = '';
+      askText.value = '';
+    }
     if (!isPluginEnabled(site.config, 'toys')) return;
     if (routeCode.value) {
       void loadChallenge(routeCode.value);
@@ -282,11 +292,14 @@ watch(
 );
 
 watch(
-  () => [route.params.code, route.query.create],
-  () => {
+  [routeCode, isCreateMode],
+  ([code], [previous]) => {
     ++challengeLoadSeq;
     ++hubSeq;
     ++askSeq;
+    creating.value = false;
+    createError.value = '';
+    if (code !== previous) askText.value = '';
     asking.value = false;
     replyingId.value = null;
     deletingId.value = null;

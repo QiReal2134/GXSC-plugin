@@ -13,6 +13,7 @@ import ComposeView from '@web/views/compose/ComposeView.vue';
 import PostDetail from '@web/views/post/PostDetailView.vue';
 import Messages from '@web/views/messages/MessagesView.vue';
 import { DEFAULT_CHAT_ROOM_ID } from '@shared/constants';
+import { getShanghaiDateKey } from '@shared/levels';
 import Checkin from '../web/components/CheckinHeroWidget.vue';
 import { formatRelativeTime } from '@web/utils/format';
 import TruthChallenge from '../web/views/toys/TruthChallengeView.vue';
@@ -340,6 +341,21 @@ it('keeps replacement text and file selected while uploading another transfer', 
   expect(document.body.textContent).toContain('second.txt');
 });
 
+it('does not reopen quick transfer when a lookup completes after navigation', async () => {
+  let finish!: (value: Awaited<ReturnType<typeof api.getTransfer>>) => void;
+  vi.spyOn(api, 'getTransfer').mockImplementation(() => new Promise(resolve => { finish = resolve; }));
+  const router = await mount(QuickTransfer, '/toys/transfer', { toys: true });
+  fill('[aria-label="6 位数字取件码"]', '123456');
+  button('提取').click();
+  await router.push('/compose');
+  await flush();
+  const time = new Date().toISOString();
+  finish({ code: '123456', textContent: 'hello', fileName: null, fileMime: null, fileSize: null,
+    createdAt: time, expiresAt: time });
+  await flush();
+  expect(router.currentRoute.value.path).toBe('/compose');
+});
+
 it('reconciles chat replies and missed messages when returning to the foreground', async () => {
   vi.spyOn(api, 'getChatMessages').mockResolvedValueOnce({ items: [chatRow(1),
     { ...chatRow(2), replyPreview: { id: '1', authorName: 'A', content: 'old text' } }] })
@@ -351,6 +367,45 @@ it('reconciles chat replies and missed messages when returning to the foreground
   expect(document.body.textContent).not.toContain('old text');
   expect(document.body.textContent).toContain('原消息已撤回');
   expect(document.body.textContent).toContain('room-3');
+});
+
+it('applies recalls to messages and quotes on initial load and while paging through history', async () => {
+  vi.spyOn(api, 'getChatMessages').mockResolvedValueOnce({
+    items: [chatRow(2), { ...chatRow(3), replyPreview: { id: '1', authorName: 'A', content: 'stale preview' } }],
+    deletedIds: ['1'], hasMore: true,
+  }).mockResolvedValueOnce({ items: [chatRow(1)], deletedIds: ['2'] });
+  await mount(ChatRoom, '/chat');
+  expect(document.body.textContent).not.toContain('stale preview');
+  expect(document.body.textContent).toContain('原消息已撤回');
+  button('更早消息').click();
+  await flush();
+  expect(document.body.textContent).not.toContain('room-1');
+  expect(document.body.textContent).not.toContain('room-2');
+  expect(document.body.textContent).toContain('room-3');
+});
+
+it('isolates pending sends and drafts when switching chat accounts', async () => {
+  vi.spyOn(api, 'getChatMessages').mockResolvedValue({ items: [] });
+  let finish!: (value: Awaited<ReturnType<typeof api.sendChatMessage>>) => void;
+  vi.spyOn(api, 'sendChatMessage').mockImplementation(() => new Promise(resolve => { finish = resolve; }));
+  await mount(ChatRoom, '/chat');
+  const input = fill('[aria-label="聊天消息"]', 'my draft');
+  useAuthStore().markSessionExpired();
+  await flush();
+  useAuthStore().applySessionUser({ id: 'me', name: 'Me', permissions: '31', role: 'user', level: 1, exp: 0 });
+  await flush();
+  expect(input.value).toBe('my draft');
+  input.form!.dispatchEvent(new Event('submit'));
+  useAuthStore().applySessionUser({ id: 'other', name: 'Other', permissions: '31', role: 'user', level: 1, exp: 0 });
+  await flush();
+  expect(input.value).toBe('');
+  fill('[aria-label="聊天消息"]', 'my draft');
+  await nextTick();
+  expect(button('发送').disabled).toBe(false);
+  finish({ message: chatRow(123) });
+  await flush();
+  expect(document.body.textContent).not.toContain('room-123');
+  expect(input.value).toBe('my draft');
 });
 
 it('does not let a chat send receipt advance the server cursor', async () => {
@@ -369,6 +424,22 @@ it('does not let a chat send receipt advance the server cursor', async () => {
   expect(get).toHaveBeenLastCalledWith(expect.objectContaining({ afterId: '1' }));
   const rows = document.querySelectorAll('[data-chat-row]');
   expect(rows).toHaveLength(3);
+  expect(rows[1].textContent).toContain('room-2');
+});
+
+it('keeps a chat receipt that arrived before the initial history page', async () => {
+  let finish!: (value: Awaited<ReturnType<typeof api.getChatMessages>>) => void;
+  vi.spyOn(api, 'getChatMessages').mockImplementation(() => new Promise(resolve => { finish = resolve; }));
+  vi.spyOn(api, 'sendChatMessage').mockResolvedValue({ message: chatRow(2) });
+  await mount(ChatRoom, '/chat');
+  const input = fill('[aria-label="聊天消息"]', 'room-2');
+  input.form!.dispatchEvent(new Event('submit'));
+  await flush();
+  finish({ items: [chatRow(1)] });
+  await flush();
+  const rows = document.querySelectorAll('[data-chat-row]');
+  expect(rows).toHaveLength(2);
+  expect(rows[0].textContent).toContain('room-1');
   expect(rows[1].textContent).toContain('room-2');
 });
 
@@ -636,6 +707,28 @@ it('rolls yesterday’s check-in over at Shanghai midnight even when refresh fai
   expect(status).toHaveBeenCalledTimes(2);
   expect(button('打卡').disabled).toBe(false);
   expect(useAuthStore().user?.checkedInToday).toBe(false);
+});
+
+it('does not count a late check-in receipt for yesterday as a check-in for today', async () => {
+  const status = vi.spyOn(api, 'getCheckinStatus')
+    .mockResolvedValueOnce({ checkedInToday: false, streak: 0, totalCheckins: 0 })
+    .mockResolvedValue({ checkedInToday: false, streak: 1, totalCheckins: 1 });
+  let finish!: (value: Awaited<ReturnType<typeof api.doCheckin>>) => void;
+  vi.spyOn(api, 'doCheckin').mockImplementation(() => new Promise(resolve => { finish = resolve; }));
+  await mount(Checkin, '/', { checkin: true });
+  const yesterday = getShanghaiDateKey();
+  button('打卡').click();
+  vi.setSystemTime(Date.now() + 86_400_000);
+  document.dispatchEvent(new Event('visibilitychange'));
+  await flush();
+  finish({ lastCheckinDate: yesterday, streak: 1, totalCheckins: 1, expAwarded: 1,
+    luckValue: 10, luckTier: 'old', dailyQuote: 'yesterday' });
+  await flush();
+  expect(status).toHaveBeenLastCalledWith({ fresh: true });
+  expect(useAuthStore().user?.checkedInToday).toBe(false);
+  expect(button('打卡').disabled).toBe(false);
+  expect(document.body.textContent).toContain('连续打卡 1 天');
+  expect(document.body.textContent).not.toContain('yesterday');
 });
 
 it('revalidates a stale check-in when the widget is enabled on a later day', async () => {

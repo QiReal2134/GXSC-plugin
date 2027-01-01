@@ -168,6 +168,7 @@ it('PLG-FE-3: guards submitAsk and submitAnswers against route changes while in 
   await router.push('/toys/ama/AMA2');
   await flush();
   const askInput2 = document.querySelector<HTMLTextAreaElement>('#ama-ask')!;
+  expect(askInput2.value).toBe('');
   askInput2.value = '新页面草稿';
   askInput2.dispatchEvent(new Event('input'));
   await flush();
@@ -177,6 +178,65 @@ it('PLG-FE-3: guards submitAsk and submitAnswers against route changes while in 
   // Stale AMA1 submitAsk must NOT wipe AMA2 draft or reload AMA1
   expect(document.querySelector<HTMLTextAreaElement>('#ama-ask')!.value).toBe('新页面草稿');
   expect(document.body.textContent).toContain('挑战二');
+});
+
+it('retains the next anonymous question typed while a previous submission is pending', async () => {
+  const createdAt = new Date().toISOString();
+  vi.spyOn(api, 'getChallenge').mockResolvedValue({
+    challenge: { id: '1', code: 'AMA1', theme: '挑战', description: '', questionCount: 0,
+      answeredCount: 0, createdAt, authorId: 'other', authorName: 'Bob', authorAvatarUrl: null },
+    isOwner: false, answeredQuestions: [], pendingQuestions: [],
+  });
+  let finish!: (result: Awaited<ReturnType<typeof api.askChallengeQuestion>>) => void;
+  vi.spyOn(api, 'askChallengeQuestion').mockImplementation(() => new Promise(resolve => { finish = resolve; }));
+  await mountRoute(TruthChallengeView, '/toys/ama/AMA1', '/toys/ama/:code');
+  const input = document.querySelector<HTMLTextAreaElement>('#ama-ask')!;
+  input.value = 'first';
+  input.dispatchEvent(new Event('input'));
+  input.form!.dispatchEvent(new Event('submit'));
+  input.value = 'next';
+  input.dispatchEvent(new Event('input'));
+  finish({ id: 'q1', createdAt });
+  await flush();
+  expect(document.querySelector<HTMLTextAreaElement>('#ama-ask')?.value).toBe('next');
+});
+
+it('ignores a late challenge creation after the user leaves the form', async () => {
+  vi.spyOn(api, 'listChallenges').mockResolvedValue({ items: [] });
+  let finish!: (result: Awaited<ReturnType<typeof api.createChallenge>>) => void;
+  const create = vi.spyOn(api, 'createChallenge').mockImplementation(() => new Promise(resolve => { finish = resolve; }));
+  const { router } = await mountRoute(TruthChallengeView, '/toys/ama?create=1', '/toys/ama/:code?');
+  const input = document.querySelector<HTMLInputElement>('#ama-theme')!;
+  input.value = 'first';
+  input.dispatchEvent(new Event('input'));
+  input.form!.dispatchEvent(new Event('submit'));
+  input.form!.dispatchEvent(new Event('submit'));
+  expect(create).toHaveBeenCalledTimes(1);
+  await router.push('/toys/ama');
+  const push = vi.spyOn(router, 'push');
+  finish({ id: '1', code: 'AMA1', theme: 'first', description: '', createdAt: new Date().toISOString() });
+  await flush();
+  expect(push).not.toHaveBeenCalled();
+});
+
+it('clears quiz creation fields and ignores the previous account’s publish response', async () => {
+  let finish!: (result: Awaited<ReturnType<typeof api.createQuiz>>) => void;
+  const create = vi.spyOn(api, 'createQuiz').mockImplementation(() => new Promise(resolve => { finish = resolve; }));
+  const { router, auth } = await mountRoute(CompatibilityQuizView, '/toys/quiz?create=1', '/toys/quiz/:code?');
+  const push = vi.spyOn(router, 'push');
+  button('填入示例题库').click();
+  await flush();
+  button('发布考验').click();
+  button('发布考验').click();
+  expect(create).toHaveBeenCalledTimes(1);
+  auth.applySessionUser({ id: 'user-b', name: 'Bob', permissions: '31', role: 'user', level: 1, exp: 0 });
+  await flush();
+  expect(document.querySelector<HTMLInputElement>('#quiz-title')!.value).not.toContain('Alice');
+  expect(document.querySelector<HTMLInputElement>('#quiz-q-0')!.value).toBe('');
+  expect(button('发布考验').disabled).toBe(false);
+  finish({ id: '1', code: 'QZ1', title: 'Alice', createdAt: new Date().toISOString() });
+  await flush();
+  expect(push).not.toHaveBeenCalled();
 });
 
 it('PLG-FE-3: guards CompatibilityQuizView submitAnswers and clears owner state on logout', async () => {

@@ -97,6 +97,32 @@ it('removes an expired QR, refreshes released quota and never shares exhausted o
   }
 });
 
+it('caps QR seats by the account quota and stops sharing when the quota runs out', async () => {
+  const list = vi.spyOn(api, 'listInvites')
+    .mockResolvedValueOnce({ ...page, quota: 5, remaining: 1 })
+    .mockResolvedValueOnce({ ...page, quota: 5, usedCount: 5, remaining: 0 });
+  const app = createApp(InviteCodesPanel, { qrSource: () => 'data:image/gif;base64,R0lGODlh' }).use(createPinia());
+  const root = document.createElement('div');
+  try {
+    app.mount(root);
+    await Promise.resolve();
+    await nextTick();
+    root.querySelector<HTMLButtonElement>('[aria-expanded]')!.click();
+    await nextTick();
+    expect(root.querySelector('figcaption')?.textContent).toContain('还可邀请 1 人');
+    root.querySelector<HTMLButtonElement>('button[type=button]')!.click();
+    await Promise.resolve();
+    await nextTick();
+    expect(root.querySelector('img')).toBeNull();
+    expect(root.textContent).not.toContain('复制链接');
+    expect(root.textContent).toContain('名额已用完');
+    expect(root.textContent).toContain('作废');
+  } finally {
+    app.unmount();
+    list.mockRestore();
+  }
+});
+
 it('keeps legacy query links and embedded headings without host-provided QR support', async () => {
   const list = vi.spyOn(api, 'listInvites').mockResolvedValue(page);
   const writeText = vi.fn().mockResolvedValue(undefined);
@@ -115,6 +141,29 @@ it('keeps legacy query links and embedded headings without host-provided QR supp
     app.unmount();
     list.mockRestore();
     vi.unstubAllGlobals();
+  }
+});
+
+it('refreshes available seats after the account quota changes while creating a code', async () => {
+  const invite = { ...activeInvite, usedCount: 0, maxUses: 1 };
+  const list = vi.spyOn(api, 'listInvites')
+    .mockResolvedValueOnce({ codes: [], quota: null, remaining: null, usedCount: 0 })
+    .mockResolvedValueOnce({ codes: [invite], quota: 3, remaining: 3, usedCount: 0 });
+  const create = vi.spyOn(api, 'createInvite').mockResolvedValue({ invite, quota: 3, remaining: 3, usedCount: 0 });
+  const app = createApp(InviteCodesPanel).use(createPinia());
+  const root = document.createElement('div');
+  try {
+    app.mount(root);
+    await Promise.resolve();
+    await nextTick();
+    root.querySelector('form')!.dispatchEvent(new Event('submit'));
+    await vi.waitFor(() => expect(root.querySelector<HTMLInputElement>('#inv-max-uses')!.max).toBe('2'));
+    expect(root.querySelector<HTMLButtonElement>('button[type=submit]')!.disabled).toBe(false);
+    expect(list).toHaveBeenCalledTimes(2);
+  } finally {
+    app.unmount();
+    list.mockRestore();
+    create.mockRestore();
   }
 });
 
