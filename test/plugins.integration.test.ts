@@ -176,7 +176,7 @@ describe('Plugin registry, config normalization & server endpoint gating', () =>
     // DEFAULT_SITE_CONFIG normalizes to clean forum defaults
     const forumCfg = normalizeConfig(DEFAULT_SITE_CONFIG);
     expect(forumCfg.siteName).toBe('Cardien');
-    expect(forumCfg.siteIntro).toBe('分享与讨论的社区');
+    expect(forumCfg.siteIntro).toBe(DEFAULT_SITE_CONFIG.siteIntro);
     expect(forumCfg.loginWall).toBe('none');
     expect(forumCfg.allowAnonymous).toBe(false);
     expect(forumCfg.posterEnabled).toBe(false);
@@ -214,7 +214,7 @@ describe('Plugin registry, config normalization & server endpoint gating', () =>
     // Default forum preset
     const { initConfig, adminCookie } = await h.initSite();
     expect(initConfig.siteName).toBe('Cardien');
-    expect(initConfig.siteIntro).toBe('分享与讨论的社区');
+    expect(initConfig.siteIntro).toBe(DEFAULT_SITE_CONFIG.siteIntro);
     expect(initConfig.loginWall).toBe('none');
     expect(initConfig.allowAnonymous).toBe(false);
     expect(initConfig.posterEnabled).toBe(false);

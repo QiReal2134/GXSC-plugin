@@ -12,6 +12,7 @@ import { checkRouteRateLimit } from '../../../server/middleware/rate-limit';
 import { randomId } from '../../../server/services/password';
 import { fail, hydrateApprovedMediaMap, ok, parseJsonBody, parseQuery, writeAudit, type AppDeps, type AppHonoEnv } from '../../../server/routes/context';
 import { normalizePollObject } from '../../../server/routes/posts';
+import { IDEA_PREFIX } from '../../shared/invite-campaign';
 
 function enrichFlatPostFields(
   item: SerializedPostItem,
@@ -57,6 +58,7 @@ export function createRecommendRoutes(deps: AppDeps) {
 
       const includePinned =
         parsed.data.includePinned !== '0' && parsed.data.includePinned !== 'false';
+      const postKind = 'postKind' in parsed.data ? parsed.data.postKind : undefined;
 
       const data = await listRecommendations(
         db,
@@ -65,6 +67,7 @@ export function createRecommendRoutes(deps: AppDeps) {
           cursor: parsed.data.cursor,
           limit: parsed.data.limit,
           blockSlug: parsed.data.block,
+          postKind: postKind === 'moment' || postKind === 'article' ? postKind : undefined,
           includePinned,
           kv,
         }
@@ -120,7 +123,7 @@ export function createRecommendRoutes(deps: AppDeps) {
       }
 
       const now = new Date(nowMs);
-      if (targetType === 'vote') {
+      if (targetType === 'vote' && !targetId.startsWith(IDEA_PREFIX)) {
         const vt = await db
           .select({ id: votes.id })
           .from(votes)

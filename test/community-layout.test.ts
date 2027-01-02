@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { GAME_INSTALLED } from '@shared/plugins';
+import { recommendQuerySchema } from '@shared/schemas/post';
 import { afterEach, expect, it, vi } from 'vitest';
 import { createApp, h, type App } from 'vue';
 import { createMemoryHistory, createRouter } from 'vue-router';
@@ -28,7 +29,11 @@ async function mount(path: string, wide = true) {
   const router = createRouter({
     history: createMemoryHistory(),
     routes: ['feed', 'boards', 'articles', 'saved', 'messages', 'privacy', 'guidelines', 'game', 'toys', 'toys/quiz', 'toys/transfer', 'toys/ama', 'toys/christmas']
-      .map(name => ({ name, path: name === 'feed' ? '/' : '/' + name, component: { render: () => null } })),
+      .map(name => ({
+        name: name.replace('/', '-'),
+        path: name === 'feed' ? '/' : '/' + name + (name.startsWith('toys/') ? '/:code?' : ''),
+        component: { render: () => null },
+      })),
   });
   await router.push(path);
   app = createApp({ render: () => h(CommunityLayout, null, () => h(PlayLinks)) });
@@ -66,6 +71,35 @@ it('keeps primary navigation stable and avoids duplicating the feed on desktop',
   await router.push('/articles?block=school');
   expect(links()).toEqual(['/', '/messages', '/saved', '/boards']);
   expect(document.querySelector('a[href="/articles"]')?.textContent).toContain('全部帖子');
+});
+
+it('keeps tools shortcuts and sidebar behavior consistent across nested routes', async () => {
+  const router = await mount('/toys');
+  // The expanded layout was introduced with post kinds in Cardien 2.28.
+  const expanded = 'postKind' in recommendQuerySchema.shape;
+  function checkSidebar() {
+    if (expanded) expect(document.querySelector('aside')).toBeNull();
+    else expect(document.querySelector('aside')?.textContent).toContain('打卡');
+  }
+  const current = () => Array.from(document.querySelectorAll('.nav-shortcuts [aria-current="page"]'), a => a.getAttribute('href'));
+  expect(current()).toEqual(['/toys']);
+  expect(document.querySelector('aside')?.textContent).toContain('打卡');
+  for (const path of ['/toys/transfer/123456', '/toys/quiz?create=1', '/toys/ama']) {
+    await router.push(path);
+    expect(current()).toEqual(expanded ? ['/toys'] : []);
+    checkSidebar();
+  }
+  await router.push('/messages');
+  expect(current()).toEqual([]);
+  checkSidebar();
+  if (GAME_INSTALLED) {
+    await router.push('/game');
+    expect(current()).toEqual(['/game']);
+    checkSidebar();
+  }
+  await router.push('/');
+  expect(current()).toEqual([]);
+  expect(document.querySelector('aside')?.textContent).toContain('打卡');
 });
 
 it('avoids a second directory and keeps direct access to each toy on desktop', async () => {

@@ -1,0 +1,60 @@
+/* Draw outside the clipped avatar. The level label stays above the ring. */
+[data-gxsc-frame] {
+  position: relative;
+  align-self: center;
+}
+[data-gxsc-frame]::before,
+[data-gxsc-frame]::after {
+  position: absolute;
+  content: '';
+  pointer-events: none;
+}
+[data-gxsc-frame]::before {
+  inset: -10%;
+  border-radius: 50%;
+  background: conic-gradient(var(--gx-ring));
+  mask-image: radial-gradient(closest-side, transparent 84%, #000 87%);
+}
+[data-gxsc-frame]::after {
+  top: -9%;
+  right: -8%;
+  width: 37%;
+  height: 37%;
+  background: var(--gx-charm);
+  clip-path: var(--gx-cut, none);
+}
+[data-gxsc-frame="tide"] {
+  --gx-ring: #1466af, #85edff, #2484c6, #c3ffff, #2297e6, #1466af;
+  --gx-charm: linear-gradient(125deg, #efffff, #67e4fa 50%, #1983c9 52%);
+}
+[data-gxsc-frame="tide"]::after {
+  border-radius: 0 80% 70% 80%;
+  transform: rotate(62deg) scale(.75);
+}
+[data-gxsc-frame="orbit"] {
+  --gx-ring: #6046bd, #efd5ff, #934ae1, #6d67ed, #ffcbea, #6046bd;
+  --gx-charm: linear-gradient(135deg, #fff2ad 40%, #ffb44f 60%);
+  --gx-cut: polygon(50% 0, 63% 35%, 100% 50%, 63% 65%, 50% 100%, 37% 65%, 0 50%, 37% 35%);
+}
+[data-gxsc-frame="aurora"] {
+  --gx-ring: #259b9c, #84ffd6, #26acd8, #8968f3, #85d0ff, #a2ffe2, #259b9c;
+  --gx-charm: linear-gradient(60deg, #4baec5, #c8fffa 47%, #59c7b9 50%);
+  --gx-cut: polygon(0 35%, 25% 7%, 75% 7%, 100% 35%, 50% 100%);
+}
+[data-gxsc-frame="ember"] {
+  --gx-ring: #ed6128, #ffe287, #ca481e, #ff9832, #fff29e, #ed6128;
+  --gx-charm: radial-gradient(ellipse at 55% 90%, #fff4a4, #ffb61a 35%, #e63510 78%);
+  --gx-cut: polygon(53% 0, 68% 45%, 85% 30%, 95% 68%, 77% 92%, 50% 100%, 17% 88%, 5% 48%, 30% 60%);
+}
+[data-gxsc-frame="bamboo"] {
+  --gx-ring: #1c7558, #98dc6c, #eff7b5, #4aa268, #78b93b, #1c7558;
+  --gx-charm: linear-gradient(135deg, #b8e979, #5bb45b 48%, #317d47 50%);
+}
+[data-gxsc-frame="bamboo"]::after {
+  border-radius: 100% 0;
+}
+[data-gxsc-frame="blossom"] {
+  --gx-ring: #c94286, #ffadc8, #ffeacc, #fd7f98, #ffb6de, #c94286;
+  --gx-charm: radial-gradient(circle, #fbc94a 16%, #fff1f0 20%, #ff94b3 47%, #db528b);
+  --gx-cut: polygon(42% 0, 58% 0, 68% 32%, 100% 24%, 100% 46%, 77% 60%, 92% 88%, 69% 98%, 50% 76%, 31% 98%, 8% 88%, 23% 60%, 0 46%, 0 24%, 32% 32%);
+}

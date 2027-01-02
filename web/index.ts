@@ -1,6 +1,28 @@
+import './components/invite-frames.css';
+import './festivals/skins.css';
+import './community.css';
+import { startSkins } from './festivals/skin';
 import { defineAsyncComponent } from 'vue';
 import type { RouteRecordRaw } from 'vue-router';
 export { getVisiblePlayLinks } from './play-links';
+
+// Run only in the host page. Wait for Cardien to install Pinia before accessing stores.
+if (typeof document !== 'undefined') {
+  const root = document.getElementById('app');
+  if (root) {
+    const stopSkins = startSkins();
+    let stopEnhancing: (() => void) | undefined;
+    let disposed = false;
+    void import('./enhance').then(({ enhance }) => {
+      if (!disposed) stopEnhancing = enhance(root);
+    });
+    import.meta.hot?.dispose(() => {
+      disposed = true;
+      stopEnhancing?.();
+      stopSkins();
+    });
+  }
+}
 
 export const hasGxscPlugin = true;
 export const extensionRoutes: RouteRecordRaw[] = [

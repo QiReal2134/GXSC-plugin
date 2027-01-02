@@ -1,12 +1,13 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from 'vue';
-import { RouterLink, useRoute, useRouter } from 'vue-router';
+import { useRoute, useRouter } from 'vue-router';
 import { api } from '@web/api/client';
 import { useSiteStore } from '@web/stores/site';
 import { TOY_TRANSFER_MAX_FILE_BYTES } from '@shared/schemas/toys';
 import { isPluginEnabled } from '@shared/plugins';
 import { formatUnicodeUrl } from '@web/utils/punycode';
 import IconSvg from '@web/components/IconSvg.vue';
+import ToolHeader from './ToolHeader.vue';
 
 const route = useRoute();
 const router = useRouter();
@@ -199,17 +200,8 @@ watch(
 </script>
 
 <template>
-  <div class="max-w-[var(--ds-workspace-width)] mx-auto grid grid-cols-1 items-start lg:grid-cols-2 md:gap-4">
-    <div class="flex flex-wrap items-center justify-between gap-2 py-2 md:py-0 lg:col-span-2">
-      <div class="flex items-center gap-1 md:gap-3">
-        <RouterLink to="/toys" class="ds-btn ds-btn--ghost ds-btn--sm">
-          <IconSvg name="back" :size="16" />
-          <span class="max-[380px]:sr-only">小工具</span>
-        </RouterLink>
-        <h1 class="text-lg md:text-xl font-semibold text-[var(--ds-color-text)] m-0">
-          极速快传
-        </h1>
-      </div>
+  <div class="stream-surface grid grid-cols-1 content-start lg:grid-cols-2">
+    <ToolHeader title="极速快传">
       <div role="group" aria-label="快传方式" class="ds-segment inline-flex gap-0.5 rounded-[var(--ds-radius-md)] bg-[var(--ds-color-surface-soft)] p-1 lg:!hidden">
         <button
           v-for="(label, key) in { send: '发送', receive: '取件' }"
@@ -220,10 +212,10 @@ watch(
           @click="activeTab = key"
         >{{ label }}</button>
       </div>
-    </div>
+    </ToolHeader>
 
     <!-- 发送面板 -->
-    <section class="ds-card ds-mobile-flat min-w-0 px-4 pb-5 md:p-6 space-y-4" :class="{ 'hidden lg:block': activeTab !== 'send' }">
+    <section class="ds-mobile-flat min-w-0 px-4 pb-5 md:p-6 space-y-4" :class="{ 'hidden lg:block': activeTab !== 'send' }">
       <h2 class="hidden lg:flex items-center gap-2 text-base font-semibold">
         <IconSvg name="upload" :size="18" class="text-[var(--ds-color-brand-text)]" /> 发送
       </h2>
@@ -335,7 +327,7 @@ watch(
     </section>
 
     <!-- 取件面板 -->
-    <section class="ds-card ds-mobile-flat min-w-0 px-4 pb-5 md:p-6 space-y-4" :class="{ 'hidden lg:block': activeTab !== 'receive' }">
+    <section class="ds-mobile-flat min-w-0 px-4 pb-5 md:p-6 space-y-4 lg:border-l border-[var(--ds-color-border)]" :class="{ 'hidden lg:block': activeTab !== 'receive' }">
       <h2 class="hidden lg:flex items-center gap-2 text-base font-semibold">
         <IconSvg name="download" :size="18" class="text-[var(--ds-color-brand-text)]" /> 取件
       </h2>

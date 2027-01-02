@@ -10,6 +10,7 @@ import { TOY_QUIZ_QUESTION_COUNT } from '@shared/schemas/toys';
 import { isPluginEnabled } from '@shared/plugins';
 import { formatUnicodeUrl } from '@web/utils/punycode';
 import IconSvg from '@web/components/IconSvg.vue';
+import ToolHeader from './ToolHeader.vue';
 
 const route = useRoute();
 const router = useRouter();
@@ -443,25 +444,18 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <div class="max-w-[var(--ds-workspace-width)] mx-auto [overflow-wrap:anywhere] md:space-y-4">
-    <div class="flex flex-wrap items-center justify-between gap-2 py-2 md:py-0">
-      <div class="flex items-center gap-1 md:gap-3">
-        <RouterLink :to="routeCode || isCreateMode ? '/toys/quiz' : '/toys'" class="ds-btn ds-btn--ghost ds-btn--sm">
-          <IconSvg name="back" :size="16" />
-          <span class="max-[380px]:sr-only">{{ routeCode || isCreateMode ? '全部考验' : '小工具' }}</span>
-        </RouterLink>
-        <h1 class="text-lg md:text-xl font-semibold text-[var(--ds-color-text)] m-0">
-          默契考验
-        </h1>
-      </div>
+  <div class="stream-surface [overflow-wrap:anywhere]">
+    <ToolHeader title="默契考验"
+      :back-to="routeCode || isCreateMode ? '/toys/quiz' : '/toys'"
+      :back-label="routeCode || isCreateMode ? '全部考验' : '小工具'">
       <button v-if="!isCreateMode" type="button" class="ds-btn ds-btn--sm" :class="routeCode ? 'ds-btn--soft' : 'ds-btn--primary'" @click="startCreate">
         <IconSvg name="plus" :size="15" />
         <span>出题</span>
       </button>
-    </div>
+    </ToolHeader>
 
     <!-- 模式 1：编制 10 题 -->
-    <div v-if="isCreateMode" class="ds-card ds-mobile-flat px-4 pb-5 md:p-6 space-y-4">
+    <div v-if="isCreateMode" class="ds-mobile-flat px-4 pb-5 md:p-6 space-y-4">
       <div class="flex flex-wrap items-center justify-between gap-3">
         <div class="flex items-center gap-3 text-sm tabular-nums text-[var(--ds-color-text-2)]">
           已完成 {{ filledCount }} / {{ TOY_QUIZ_QUESTION_COUNT }} 题
@@ -546,16 +540,16 @@ onUnmounted(() => {
 
     <!-- 模式 2：专属答题页 & 单题排行榜 -->
     <template v-else-if="routeCode">
-      <div v-if="quizLoading" class="ds-card ds-mobile-flat p-10 text-center text-[var(--ds-color-text-3)]">
+      <div v-if="quizLoading" class="ds-mobile-flat p-10 text-center text-[var(--ds-color-text-3)]">
         加载中…
       </div>
-      <div v-else-if="quizError" role="alert" class="ds-card ds-mobile-flat p-10 text-center space-y-3">
+      <div v-else-if="quizError" role="alert" class="ds-mobile-flat p-10 text-center space-y-3">
         <div class="text-[var(--ds-color-danger)]">{{ quizError }}</div>
         <button type="button" class="ds-btn ds-btn--sm" @click="loadQuiz(routeCode)">重试</button>
       </div>
-      <div v-else-if="currentQuiz" class="grid grid-cols-1 lg:grid-cols-3 md:gap-4">
+      <div v-else-if="currentQuiz" class="grid grid-cols-1 lg:grid-cols-3">
         <!-- 左侧答题区 -->
-        <div class="lg:col-span-2 min-w-0 ds-card ds-mobile-flat px-4 pb-5 md:p-6 space-y-5">
+        <div class="lg:col-span-2 min-w-0 ds-mobile-flat px-4 pb-5 md:p-6 space-y-5">
           <div class="flex flex-wrap items-start justify-between gap-3 pb-4 border-b border-[var(--ds-color-border)]">
             <div class="min-w-0 flex-[1_1_160px]">
               <form v-if="editingTitle" class="flex flex-wrap items-center gap-2" @submit.prevent="saveTitle">
@@ -699,7 +693,7 @@ onUnmounted(() => {
         </div>
 
         <!-- 右侧本题排行榜 -->
-        <div class="ds-card ds-mobile-flat px-4 pb-5 md:p-6 space-y-3 h-fit min-w-0">
+        <div class="ds-mobile-flat px-4 pb-5 md:p-6 space-y-3 min-w-0 lg:border-l border-[var(--ds-color-border)]">
           <h3 class="text-[1rem] font-semibold text-[var(--ds-color-text)] m-0 flex items-center gap-2">
             <IconSvg name="trophy" :size="17" class="text-[var(--ds-color-accent-text)]" />
             <span>本题排行榜</span>
@@ -731,9 +725,9 @@ onUnmounted(() => {
     </template>
 
     <!-- 模式 3：邀请码入口、我的默契考验 & 排行榜 -->
-    <div v-else class="grid grid-cols-1 lg:grid-cols-3 md:gap-4">
-      <div class="lg:col-span-2 min-w-0 md:space-y-4">
-        <div class="ds-card ds-mobile-flat px-4 pb-5 md:p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+    <div v-else class="grid grid-cols-1 lg:grid-cols-3">
+      <div class="lg:col-span-2 min-w-0">
+        <div class="ds-mobile-flat px-4 pb-5 md:p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-3 md:border-b border-[var(--ds-color-border)]">
           <span class="text-[0.9375rem] font-semibold text-[var(--ds-color-text)]">凭邀请码进入</span>
           <form class="flex items-center gap-2 w-full sm:w-auto" @submit.prevent="goByInviteCode">
             <input
@@ -750,7 +744,7 @@ onUnmounted(() => {
           </form>
         </div>
 
-        <div class="ds-card ds-mobile-flat px-4 pb-4 md:p-6 space-y-3">
+        <div class="ds-mobile-flat px-4 pb-4 md:p-6 space-y-3">
           <h2 class="text-[1rem] font-semibold text-[var(--ds-color-text)] m-0">我的考验</h2>
           <div v-if="hubLoading" class="py-8 text-center text-[var(--ds-color-text-3)]">加载中…</div>
           <div v-else-if="hubError" class="py-8 text-center space-y-2">
@@ -776,7 +770,7 @@ onUnmounted(() => {
         </div>
       </div>
 
-      <div class="ds-card ds-mobile-flat min-w-0 px-4 pb-5 md:p-6 space-y-3 h-fit">
+      <div class="ds-mobile-flat min-w-0 px-4 pb-5 md:p-6 space-y-3 lg:border-l border-[var(--ds-color-border)]">
         <h2 class="text-[1rem] font-semibold text-[var(--ds-color-text)] m-0 flex items-center gap-2">
           <IconSvg name="trophy" :size="17" class="text-[var(--ds-color-accent-text)]" />
           <span>答题排行榜</span>

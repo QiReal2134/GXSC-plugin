@@ -1,0 +1,111 @@
+.gxsc-mention {
+  display: inline;
+  margin: 0;
+  padding: .1em .34em;
+  border-radius: .4em;
+  color: #096bad;
+  background: #248fd81a;
+  box-decoration-break: clone;
+  -webkit-box-decoration-break: clone;
+  font: inherit;
+  font-weight: 650;
+  overflow-wrap: anywhere;
+}
+:root[data-theme="dark"] .gxsc-mention { color: #56b6f7; background: #4baaf333; }
+button.gxsc-mention { cursor: pointer; }
+button.gxsc-mention:hover { text-decoration: underline; text-underline-offset: 3px; }
+button.gxsc-mention[aria-busy] { cursor: wait; }
+
+/* Keep Cardien's existing tab order and mobile play links on the same line. */
+.feed-heading:has(> .gxsc-home) {
+  flex-wrap: wrap;
+  row-gap: 0;
+  padding-block: 4px;
+}
+.feed-heading > .gxsc-home {
+  order: -1;
+  flex: 0 0 100%;
+  min-width: 0;
+  margin: 12px 0 6px;
+  container: gxsc-home / inline-size;
+}
+
+.gxsc-people {
+  position: fixed;
+  z-index: 55;
+  width: min(245px, 100vw - 16px);
+  padding: 4px;
+  border-radius: var(--ds-radius-md);
+}
+.gxsc-people button {
+  display: block;
+  width: 100%;
+  min-height: 40px;
+  text-align: left;
+  padding: 6px 10px;
+  font-size: var(--ds-text-sm);
+  color: var(--ds-color-brand-text);
+  cursor: pointer;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  border-radius: var(--ds-radius-sm);
+}
+.gxsc-people button:hover, .gxsc-people button[aria-selected=true] {
+  background: var(--ds-color-brand-soft);
+}
+
+/* Marginal sketches stay out of the reading column and the navigation flow. */
+.community-shell .site-identity span { position: relative; }
+.community-shell .site-identity span::after {
+  content: "";
+  position: absolute;
+  inset: auto 0 0;
+  height: .36em;
+  background: currentColor;
+  opacity: .17;
+  clip-path: polygon(0 38%, 62% 8%, 94% 15%, 100% 60%, 93% 57%, 95% 83%, 21% 94%, 1% 87%);
+  pointer-events: none;
+}
+
+@media (min-width: 1280px) and (min-height: 680px) {
+  .community-shell::before, .community-shell::after {
+    content: "";
+    position: fixed;
+    pointer-events: none;
+    z-index: -1;
+    color: color-mix(in srgb, var(--ds-color-brand-text) 75%, var(--ds-color-text-2));
+    background: currentColor;
+    opacity: .2;
+  }
+  /* A bike resting against the railing. */
+  .community-shell::before {
+    left: max(0px, calc(var(--page-inset, 24px) - 24px));
+    bottom: 4vh;
+    width: min(17vw, 228px);
+    aspect-ratio: 230 / 144;
+    mask: url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 230 144' fill='none' stroke='black' stroke-linecap='round' stroke-linejoin='round'>\
+      <path d='M0 122h210M2 126h138m23 2h31M0 30h106m-8 4H0M0 70h51M13 39v58m22-58v70m23-70v27m23-27v24'/>\
+      <path stroke-width='1.9' d='M0 26h106v8H0M13 27v-4a5 5 0 1 1 7 0v4M97 27v-4a5 5 0 1 1 7 0v4M104 35v32m-7-31v24M13 35v70M20 35v79'/>\
+      <g stroke-width='2.3'><circle cx='78' cy='96' r='26'/><circle cx='164' cy='96' r='26'/>\
+      <path d='M78 96l27-31 13 33-40-2m40 2 33-35-46 2m59 31-18-45q-3-6-11-1l-4 3m-26 12-4-11m-7-1 18 1M50 64h45l6 6M56 64l22 32M155 69h24l5-17-34 1Z'/></g>\
+      <path d='M50 80q14-22 43-13M138 82q14-25 41-12M115 90l-4-8h-5m14 21 4 10h7M153 59h28m-27 5h26m-23-11 3 16m5-16v16m8-16-1 16M163 52l2-12 8 2-2 10m3 0 3-8 5 2-2 6'/>\
+      <circle cx='118' cy='98' r='6'/><circle cx='78' cy='96' r='2'/><circle cx='164' cy='96' r='2'/>\
+      <path stroke-width='1.6' d='M31 122Q23 89 7 79q0 22 18 35M20 98q-4-20 6-26 7 11 0 28m3 13q0-22 15-26-2 17-15 24m-14 11q-4-14-15-16m38 16q7-9 13-8m143 8 4-11m1 11 8-7m-180-101Q35 2 45 6 41 15 27 14m26 6q7-9 16-7-4 8-16 7'/></svg>") center / contain no-repeat;
+  }
+  /* A paper glider and its flight path. */
+  .community-shell::after {
+    right: max(0px, calc(var(--page-inset, 24px) - 24px));
+    bottom: 11vh;
+    width: min(16vw, 232px);
+    aspect-ratio: 232 / 196;
+    mask: url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 232 196' stroke='black' fill='none' stroke-linecap='round' stroke-linejoin='round'>\
+      <path stroke-width='1.5' stroke-dasharray='5 6' d='M241 189C187 182 61 166 60 106 59 53 133 87 86 129 52 160 -23 114 97 52'/>\
+      <path stroke-width='2' d='M100 31l79-21-38 59-15-23-14 10 4-17-16-8 79-21-53 36m-10-7 63-29'/>\
+      <path d='M76 20h-7q-11-24-26-6-14-4-18 6H7m30 6h18m115 68h18q14-22 26-5 12-3 14 5h10m-39 6h13M102 63l-14 12m20-8-6 6m-13-35-19 7m5-6-13 4'/></svg>") center / contain no-repeat;
+  }
+}
+
+@media (forced-colors: active) {
+  .community-shell::before, .community-shell::after, .community-shell .site-identity span::after { display: none; }
+}

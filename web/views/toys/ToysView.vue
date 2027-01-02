@@ -98,74 +98,83 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <div class="mx-auto max-w-[var(--ds-workspace-width)]">
-    <h1 class="sr-only">小工具</h1>
-    <RouterLink to="/toys/christmas" class="ds-card ds-mobile-flat mb-3 flex flex-wrap items-center justify-between gap-x-3 px-4 py-2 md:px-6 md:py-3">
-      <strong class="text-[1.0625rem] font-semibold">🎄 圣诞树留言箱</strong><span class="toy-link">我的圣诞树 <IconSvg name="chevron-right" :size="14" /></span>
-    </RouterLink>
-    <section class="ds-card ds-mobile-flat flex flex-wrap items-center justify-between gap-x-4 gap-y-1 px-4 pb-4 pt-2 md:px-6 md:py-4">
-      <div class="flex items-center justify-between gap-4 w-full sm:w-auto">
-        <h2 class="flex items-center gap-2 text-[1.0625rem] font-semibold">
-          <IconSvg name="upload" :size="19" class="text-[var(--ds-color-brand-text)]" /> 极速快传
+  <div class="stream-surface ds-mobile-flat">
+    <header class="stream-heading">
+      <h1>小工具</h1>
+      <RouterLink to="/toys/christmas" class="toy-link" title="我的圣诞树">
+        <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none"
+          stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+          <path d="m12 3-6 7h3l-5 8h16l-5-8h3zM12 18v3" />
+        </svg>
+        圣诞树留言箱 <IconSvg name="chevron-right" :size="14" />
+      </RouterLink>
+    </header>
+
+    <section class="tool">
+      <header class="tool-heading">
+        <h2 class="tool-title">
+          <IconSvg name="upload" :size="19" /> 极速快传
         </h2>
-        <RouterLink to="/toys/transfer" class="toy-link">发送 <IconSvg name="chevron-right" :size="14" /></RouterLink>
-      </div>
-      <form class="flex items-center gap-2 w-full sm:w-auto" @submit.prevent="goQuickLookup">
-        <input
-          v-model="quickCode"
-          type="text"
-          inputmode="numeric"
-          maxlength="6"
-          aria-label="6 位数字取件码"
-          placeholder="6 位取件码"
-          class="ds-input min-w-0 tracking-wider tabular-nums text-center sm:!w-48"
-        />
-        <button type="submit" class="ds-btn ds-btn--primary" :disabled="!/^\d{6}$/.test(quickCode.trim())">
-          取件
-        </button>
-      </form>
+        <RouterLink to="/toys/transfer" class="toy-link">
+          发送 <IconSvg name="chevron-right" :size="14" />
+        </RouterLink>
+        <form class="code-entry" @submit.prevent="goQuickLookup">
+          <input
+            v-model="quickCode"
+            type="text"
+            inputmode="numeric"
+            maxlength="6"
+            aria-label="6 位数字取件码"
+            placeholder="6 位取件码"
+            class="ds-input min-w-0 tabular-nums"
+          />
+          <button type="submit" class="ds-btn ds-btn--primary" :disabled="!/^\d{6}$/.test(quickCode.trim())">
+            取件
+          </button>
+        </form>
+      </header>
     </section>
 
-    <div class="ds-card ds-mobile-flat md:mt-4 md:grid md:grid-cols-2">
-      <section class="min-w-0 px-4 pb-2 md:px-6 md:py-3">
-        <header class="toy-heading">
-          <h2>
-            <RouterLink to="/toys/ama" class="toy-title">
-              <IconSvg name="comment" :size="19" class="text-[var(--ds-color-brand-text)]" /> 真心话挑战
-              <IconSvg name="chevron-right" :size="14" />
-            </RouterLink>
-          </h2>
-          <button type="button" class="toy-link" @click="goChallengeCreate">
-            <IconSvg name="plus" :size="15" /> 发起挑战
-          </button>
-        </header>
-        <p v-if="previewLoading" class="toy-empty">加载中…</p>
-        <template v-else-if="!previewError">
-          <p v-if="!recentChallenges.length" class="toy-empty">暂无挑战</p>
-          <RouterLink v-for="c in recentChallenges" :key="c.id" :to="`/toys/ama/${c.code}`" class="toy-row">
-            <span class="min-w-0">
-              <span class="block truncate">{{ c.theme }}</span>
-              <span class="block text-[var(--ds-color-text-3)] text-[0.8125rem] mt-0.5 truncate">{{ c.authorName }}</span>
-            </span>
-            <span class="toy-count">已答 {{ c.answeredCount }}/{{ c.questionCount }}</span>
+    <section class="tool">
+      <header class="tool-heading">
+        <h2>
+          <RouterLink to="/toys/ama" class="tool-title">
+            <IconSvg name="comment" :size="19" /> 真心话挑战
+            <IconSvg name="chevron-right" :size="14" />
           </RouterLink>
-        </template>
-        <RouterLink v-if="recentChallenges.length" to="/toys/ama" class="toy-link mt-1">全部挑战 <IconSvg name="chevron-right" :size="14" /></RouterLink>
-      </section>
+        </h2>
+        <button type="button" class="toy-link" @click="goChallengeCreate">
+          <IconSvg name="plus" :size="15" /> 发起挑战
+        </button>
+      </header>
+      <p v-if="previewLoading" class="toy-empty" role="status">加载中…</p>
+      <template v-else-if="!previewError">
+        <p v-if="!recentChallenges.length" class="toy-empty">暂无挑战</p>
+        <RouterLink v-for="c in recentChallenges" :key="c.id" :to="`/toys/ama/${c.code}`" class="toy-row">
+          <span class="min-w-0">
+            <span class="block truncate">{{ c.theme }}</span>
+            <span class="toy-author block truncate">{{ c.authorName }}</span>
+          </span>
+          <span class="toy-count">已答 {{ c.answeredCount }}/{{ c.questionCount }}</span>
+        </RouterLink>
+        <RouterLink v-if="recentChallenges.length" to="/toys/ama" class="toy-link">
+          全部挑战 <IconSvg name="chevron-right" :size="14" />
+        </RouterLink>
+      </template>
+    </section>
 
-      <section class="min-w-0 px-4 py-3 md:px-6 md:border-l md:border-[var(--ds-color-border)]">
-        <header class="toy-heading">
-          <h2>
-            <RouterLink to="/toys/quiz" class="toy-title">
-              <IconSvg name="users" :size="19" class="text-[var(--ds-color-brand-text)]" /> 默契考验
-              <IconSvg name="chevron-right" :size="14" />
-            </RouterLink>
-          </h2>
-          <button type="button" class="toy-link" @click="goQuizCreate">
-            <IconSvg name="plus" :size="15" /> 出题
-          </button>
-        </header>
-        <form class="flex items-center gap-2 py-3 border-b border-[var(--ds-color-border)]" @submit.prevent="goQuizInvite">
+    <section class="tool">
+      <header class="tool-heading">
+        <h2>
+          <RouterLink to="/toys/quiz" class="tool-title">
+            <IconSvg name="users" :size="19" /> 默契考验
+            <IconSvg name="chevron-right" :size="14" />
+          </RouterLink>
+        </h2>
+        <button type="button" class="toy-link" @click="goQuizCreate">
+          <IconSvg name="plus" :size="15" /> 出题
+        </button>
+        <form class="code-entry" @submit.prevent="goQuizInvite">
           <input
             v-model="quizInviteCode"
             type="text"
@@ -174,19 +183,24 @@ onUnmounted(() => {
             placeholder="邀请码"
             class="ds-input min-w-0"
           />
-          <button type="submit" class="ds-btn ds-btn--soft" :disabled="!quizInviteCode.trim()">进入</button>
+          <button type="submit" class="ds-btn ds-btn--primary" :disabled="!quizInviteCode.trim()">进入</button>
         </form>
-        <p v-if="previewLoading" class="toy-empty">加载中…</p>
-        <template v-else-if="!previewError">
-          <p v-if="!recentQuizzes.length" class="toy-empty">还没出过题</p>
-          <RouterLink v-for="q in recentQuizzes" :key="q.id" :to="`/toys/quiz/${q.code}`" class="toy-row">
-            <span class="truncate">{{ q.title }}</span>
-            <span class="toy-count">{{ q.attemptCount }} 人作答</span>
-          </RouterLink>
-        </template>
-        <RouterLink to="/toys/quiz" class="toy-link mt-1">我的考验与排行榜 <IconSvg name="chevron-right" :size="14" /></RouterLink>
-      </section>
-    </div>
+      </header>
+      <p v-if="previewLoading" class="toy-empty" role="status">加载中…</p>
+      <template v-else-if="!previewError">
+        <p v-if="!recentQuizzes.length" class="toy-empty">还没出过题</p>
+        <RouterLink v-for="q in recentQuizzes" :key="q.id" :to="`/toys/quiz/${q.code}`" class="toy-row">
+          <span class="min-w-0">
+            <span class="block truncate">{{ q.title }}</span>
+            <span v-if="q.authorName" class="toy-author block truncate">{{ q.authorName }}</span>
+          </span>
+          <span class="toy-count">{{ q.attemptCount }} 人作答</span>
+        </RouterLink>
+      </template>
+      <RouterLink to="/toys/quiz" class="toy-link">
+        我的考验与排行榜 <IconSvg name="chevron-right" :size="14" />
+      </RouterLink>
+    </section>
 
     <div v-if="previewError" class="flex items-center justify-center gap-3 py-6 text-sm text-[var(--ds-color-text-3)]" role="alert">
       <span>{{ previewError }}</span>
@@ -196,63 +210,67 @@ onUnmounted(() => {
 </template>
 
 <style scoped>
-.toy-heading,
-.toy-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
+.tool {
+  margin-inline: var(--stream-gutter);
+  padding-block: 12px;
   border-bottom: 1px solid var(--ds-color-border);
 }
-.toy-heading {
-  flex-wrap: wrap;
-  row-gap: 0;
-  padding-bottom: 6px;
-  font-size: var(--ds-text-lg);
-  font-weight: 600;
-}
+.tool-heading,
 .toy-row {
-  padding: 12px 0;
-  font-weight: 500;
-}
-.toy-title {
   display: flex;
   align-items: center;
-  gap: 8px;
-  min-height: 44px;
+  gap: 4px 20px;
 }
+.tool-heading { flex-wrap: wrap; }
+.tool-title,
 .toy-link {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
   min-height: 44px;
-  font-size: var(--ds-text-sm);
-  font-weight: 500;
+  gap: 8px;
+}
+.tool-title {
+  font-size: var(--ds-text-md);
+  font-weight: var(--td-font-weight-semibold);
+}
+.tool-title > svg:first-child { color: var(--ds-color-brand-text); }
+.tool-title > svg:last-child:not(:first-child) { color: var(--ds-color-muted); margin-left: -4px; }
+.toy-link {
+  gap: 4px;
   color: var(--ds-color-brand-text);
+  font-size: var(--ds-text-sm);
+  font-weight: var(--td-font-weight-medium);
   cursor: pointer;
 }
-.toy-link:hover {
-  text-decoration: underline;
+.toy-link:hover { text-decoration: underline; }
+.code-entry {
+  display: flex;
+  gap: 8px;
+  margin-inline-start: auto;
+  width: min(100%, 17rem);
 }
+.toy-row {
+  justify-content: space-between;
+  padding-block: 10px;
+  font-weight: var(--td-font-weight-medium);
+}
+.toy-row + .toy-row { border-top: 1px solid var(--ds-color-border); }
 .toy-row:hover,
-.toy-title:hover {
-  color: var(--ds-color-brand-text);
-}
+a.tool-title:hover { color: var(--ds-color-brand-text); }
 .toy-count,
+.toy-author,
 .toy-empty {
   color: var(--ds-color-text-3);
   font-size: var(--ds-text-xs);
-  font-weight: 400;
-  font-variant-numeric: tabular-nums;
-  flex-shrink: 0;
+  font-weight: var(--td-font-weight-regular);
 }
-.toy-empty {
-  padding: 16px 0;
-}
-@media (max-width: 767px) {
-  .toy-heading {
-    border-block: 1px solid var(--ds-color-border);
-    padding-block: 4px;
-  }
+.toy-count { flex: none; font-variant-numeric: tabular-nums; }
+.toy-author { margin-top: 2px; }
+.toy-empty { padding-block: 10px; }
+@media (width < 40rem) {
+  .tool { padding-block: 8px; }
+  .tool-heading { justify-content: space-between; column-gap: 8px; }
+  .code-entry { width: 100%; margin-bottom: 8px; }
+  .toy-link { min-width: 44px; justify-content: center; }
 }
 </style>

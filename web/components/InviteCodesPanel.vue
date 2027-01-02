@@ -4,6 +4,7 @@ import { api, apiRequest, ApiError } from '@web/api/client';
 import { confirmAction } from '@web/composables/useConfirm';
 import { useSiteStore } from '@web/stores/site';
 import { formatUnicodeUrl } from '@web/utils/punycode';
+import InviteCampaignBanner from './InviteCampaignBanner.vue';
 
 interface InviteItem {
   id: string;
@@ -285,6 +286,8 @@ onUnmounted(() => {
         <span v-if="!isUnlimited && remaining !== allocatable"> · 可分配 {{ allocatable }} 个</span>
       </p>
     </div>
+
+    <InviteCampaignBanner />
 
     <form class="grid grid-cols-1 sm:grid-cols-[130px_1fr_auto] gap-2.5 items-end" @submit.prevent="handleCreate">
       <div class="flex flex-col gap-1">

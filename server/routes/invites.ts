@@ -15,6 +15,7 @@ import { randomId } from '../../../server/services/password';
 import { fail, ok, parseJsonBody, type AppDeps, type AppHonoEnv } from '../../../server/routes/context';
 import { isEffectivelyBanned } from '../../../shared/ban';
 import { InviteConsumeError, type PreflightInvite, type ConsumeInvite } from '../../../server/extension-contract';
+import { createInviteCampaignRoutes } from './invite-campaign';
 
 const INVITE_ALPHABET = '23456789ABCDEFGHJKLMNPQRSTUVWXYZ';
 const checkInviteSchema = z.object({ code: z.string().trim().min(1).max(128) });
@@ -165,6 +166,7 @@ export const consumeInvite: ConsumeInvite = async (tx, currentConfig, inviteCode
 export function createInviteRoutes(deps: AppDeps) {
   const { db, kv } = deps;
   return new Hono<AppHonoEnv>()
+    .route('/invites/campaign', createInviteCampaignRoutes(deps))
     // A preview never reserves a seat. Registration rechecks and consumes it in its own transaction.
     .post('/invites/check', async (c) => {
       const now = deps.now?.() ?? Date.now();

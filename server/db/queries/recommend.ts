@@ -44,6 +44,7 @@ export interface RecommendOptions {
   cursor?: string | null;
   limit?: number | string | null;
   blockSlug?: string | null;
+  postKind?: 'moment' | 'article';
   includePinned?: boolean;
   kv?: KvStore | null;
 }
@@ -132,10 +133,12 @@ export async function listRecommendations(
 
   const blockFilter = String(opts.blockSlug ?? '').trim();
   const isBlockFiltered = Boolean(blockFilter && blockFilter !== 'all');
+  // The plugin can still be installed on cores predating the post_kind column.
+  const postKind = 'postKind' in posts ? sql<'moment' | 'article'>`${posts.postKind}` : undefined;
   const revealAnonymousAuthor = Boolean(user && isSiteOwner(user.role));
 
   // Flat feeds keep pins in the same paginated list instead of a separate section.
-  const pinFirst = isBlockFiltered || !includePinned;
+  const pinFirst = isBlockFiltered || Boolean(opts.postKind) || !includePinned;
   const cursor = parseRecommendCursor(opts.cursor, pinFirst);
   const currentMs = Date.now();
   /* 按 30 秒时间槽对齐推荐分基准时间，确保无变更时 ETag 稳定命中 304 Not Modified */
@@ -270,6 +273,9 @@ export async function listRecommendations(
   if (isBlockFiltered) {
     conditions.push(eq(blocks.slug, blockFilter));
   }
+  if (postKind && opts.postKind) {
+    conditions.push(eq(postKind, opts.postKind));
+  }
 
   const baseSelect = db
     .select({
@@ -277,6 +283,7 @@ export async function listRecommendations(
       authorId: posts.authorId,
       blockId: posts.blockId,
       parentId: posts.parentId,
+      ...(postKind ? { postKind: postKind.as('post_kind') } : {}),
       title: posts.title,
       slug: sql<string | null>`${posts.slug}`.as('post_slug'),
       seriesName: posts.seriesName,

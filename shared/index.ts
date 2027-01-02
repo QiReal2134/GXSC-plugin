@@ -5,7 +5,7 @@ export const PLUGIN_DEFINITIONS: readonly PluginDefinition[] = [
   { id: 'toys', label: '小工具', apiPrefixes: ['/api/toys'] },
   { id: 'chat', label: '公共聊天室', apiPrefixes: ['/api/chat'] },
   { id: 'checkin', label: '每日签到', apiPrefixes: ['/api/checkin'] },
-  { id: 'levels', label: '等级称号', apiPrefixes: ['/api/admin/titles'] },
+  { id: 'levels', label: '等级称号', apiPrefixes: ['/api/admin/titles', '/api/gxsc/campus-profile'] },
   { id: 'invites', label: '邀请码', apiPrefixes: ['/api/auth/invites'] },
   { id: 'polls', label: '投票', apiPrefixes: ['/api/vote'] },
   // /api/recommend/pin is shared with ordinary post pinning.

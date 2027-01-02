@@ -9,6 +9,7 @@ import { useSiteStore } from '@web/stores/site';
 import { formatUnicodeUrl } from '@web/utils/punycode';
 import { formatRelativeTime } from '@web/utils/format';
 import IconSvg from '@web/components/IconSvg.vue';
+import ToolHeader from './ToolHeader.vue';
 
 const route = useRoute();
 const router = useRouter();
@@ -333,25 +334,18 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <div class="mx-auto max-w-[var(--ds-workspace-width)] [overflow-wrap:anywhere] md:space-y-4">
-    <div class="flex flex-wrap items-center justify-between gap-2 py-2 md:py-0">
-      <div class="flex items-center gap-1 md:gap-3">
-        <RouterLink :to="routeCode || isCreateMode ? '/toys/ama' : '/toys'" class="ds-btn ds-btn--ghost ds-btn--sm">
-          <IconSvg name="back" :size="16" />
-          <span class="max-[380px]:sr-only">{{ routeCode || isCreateMode ? '全部挑战' : '小工具' }}</span>
-        </RouterLink>
-        <h1 class="text-lg md:text-xl font-semibold text-[var(--ds-color-text)] m-0">
-          真心话挑战
-        </h1>
-      </div>
+  <div class="stream-surface [overflow-wrap:anywhere]">
+    <ToolHeader title="真心话挑战"
+      :back-to="routeCode || isCreateMode ? '/toys/ama' : '/toys'"
+      :back-label="routeCode || isCreateMode ? '全部挑战' : '小工具'">
       <button v-if="!isCreateMode" type="button" class="ds-btn ds-btn--sm" :class="routeCode ? 'ds-btn--soft' : 'ds-btn--primary'" @click="startCreate">
         <IconSvg name="plus" :size="15" />
         <span>发起挑战</span>
       </button>
-    </div>
+    </ToolHeader>
 
     <!-- 模式 1：发起挑战 -->
-    <form v-if="isCreateMode" class="ds-card ds-mobile-flat px-4 pb-5 md:p-6 grid items-start gap-4 lg:grid-cols-[2fr_3fr] lg:gap-6" @submit.prevent="submitCreate">
+    <form v-if="isCreateMode" class="ds-mobile-flat px-4 pb-5 md:p-6 grid items-start gap-4 lg:grid-cols-[2fr_3fr] lg:gap-6" @submit.prevent="submitCreate">
       <div class="space-y-1.5">
         <label for="ama-theme" class="block text-[0.875rem] font-medium text-[var(--ds-color-text-2)]">挑战主题</label>
         <input
@@ -389,15 +383,15 @@ onUnmounted(() => {
 
     <!-- 模式 2：专属挑战专页 -->
     <template v-else-if="routeCode">
-      <div v-if="pageLoading" class="ds-card ds-mobile-flat p-10 text-center text-[var(--ds-color-text-3)]">
+      <div v-if="pageLoading" class="ds-mobile-flat p-10 text-center text-[var(--ds-color-text-3)]">
         加载中…
       </div>
-      <div v-else-if="pageError" role="alert" class="ds-card ds-mobile-flat p-10 text-center space-y-3">
+      <div v-else-if="pageError" role="alert" class="ds-mobile-flat p-10 text-center space-y-3">
         <div class="text-[var(--ds-color-danger)]">{{ pageError }}</div>
         <button type="button" class="ds-btn ds-btn--sm" @click="loadChallenge(routeCode)">重试</button>
       </div>
-      <div v-else-if="challenge" class="grid items-start grid-cols-1 lg:grid-cols-[minmax(300px,1fr)_minmax(0,2fr)] md:gap-4">
-        <section class="ds-card ds-mobile-flat min-w-0 px-4 pb-4 md:p-6">
+      <div v-else-if="challenge" class="grid grid-cols-1 lg:grid-cols-[minmax(300px,1fr)_minmax(0,2fr)]">
+        <section class="ds-mobile-flat min-w-0 px-4 pb-4 md:p-6">
           <!-- 专页头部 -->
           <div class="space-y-3 pb-4 border-b border-[var(--ds-color-border)]">
             <div class="flex flex-wrap items-start justify-between gap-3">
@@ -450,7 +444,7 @@ onUnmounted(() => {
           </form>
         </section>
 
-        <section class="ds-card ds-mobile-flat min-w-0 px-4 md:px-6 md:py-1">
+        <section class="ds-mobile-flat min-w-0 px-4 md:px-6 md:py-1 lg:border-l border-[var(--ds-color-border)]">
           <!-- 发起人待回答队列 -->
           <div v-if="isOwner" class="border-t md:border-t-0 border-[var(--ds-color-border)] pt-4">
             <h3 class="text-[1rem] font-semibold text-[var(--ds-color-text)] m-0">
@@ -543,7 +537,7 @@ onUnmounted(() => {
     </template>
 
     <!-- 模式 3：挑战专页广场 -->
-    <div v-else class="ds-card ds-mobile-flat px-4 pb-2 md:px-6 md:pt-5 space-y-3">
+    <div v-else class="ds-mobile-flat px-4 pb-2 md:px-6 md:pt-5 space-y-3">
       <h2 class="text-[1rem] font-semibold text-[var(--ds-color-text)] m-0">全部挑战</h2>
       <div v-if="hubLoading" class="py-8 text-center text-[var(--ds-color-text-3)]">加载中…</div>
       <div v-else-if="hubError" class="py-8 text-center space-y-2">

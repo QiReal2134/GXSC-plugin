@@ -681,7 +681,7 @@ onUnmounted(() => {
               </div>
 
               <p
-                class="break-words whitespace-pre-wrap mt-0.5 leading-relaxed"
+                class="gxsc-chat-message break-words whitespace-pre-wrap mt-0.5 leading-relaxed"
                 :class="msg.isDeleted ? 'text-sm text-[var(--ds-color-text-3)]' : 'text-base'"
               >{{ msg.isDeleted ? '消息已撤回' : msg.content }}</p>
             </div>

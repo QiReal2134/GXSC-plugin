@@ -13,6 +13,7 @@ import ComposeView from '@web/views/compose/ComposeView.vue';
 import PostDetail from '@web/views/post/PostDetailView.vue';
 import Messages from '@web/views/messages/MessagesView.vue';
 import { DEFAULT_CHAT_ROOM_ID } from '@shared/constants';
+import { recommendQuerySchema } from '@shared/schemas/post';
 import { getShanghaiDateKey } from '@shared/levels';
 import Checkin from '../web/components/CheckinHeroWidget.vue';
 import { formatRelativeTime } from '@web/utils/format';
@@ -99,7 +100,7 @@ function fill(selector: string, value: string) {
 }
 
 it('focuses each invalid composer field and links the inline error', async () => {
-  await mount(ComposeView, '/compose');
+  await mount(ComposeView, '/compose?postKind=article');
   for (const id of ['compose-title', 'compose-body']) {
     button('发布').click();
     await flush();
@@ -515,7 +516,12 @@ it.each([['/', Feed], ['/articles', Articles]] as const)(
     const list = vi.spyOn(api, 'listPosts').mockResolvedValue({ items: [post] });
     await mount(view, path + '?sort=hot', { recommend: false });
     expect(document.body.textContent).not.toContain('热门');
-    expect(document.querySelector('[role=tab][aria-selected=true], .feed-heading h2')?.textContent?.trim()).toBe('最新');
+    if ('postKind' in recommendQuerySchema.shape) {
+      expect(document.querySelector('.wall-kinds [aria-current="page"]')?.textContent?.trim()).toBe('全部');
+    } else {
+      expect(document.querySelector('[role=tab][aria-selected=true], .feed-heading h2')?.textContent?.trim()).toBe('最新');
+    }
+    expect(list).toHaveBeenCalledWith(expect.objectContaining({ sort: 'latest' }));
     expect(document.body.textContent).toContain('original');
     expect(list).toHaveBeenCalledOnce();
     expect(recommend).not.toHaveBeenCalled();
@@ -524,7 +530,7 @@ it.each([['/', Feed], ['/articles', Articles]] as const)(
 
 it('publishes an ordinary post when polls are switched off with a poll draft open', async () => {
   const create = vi.spyOn(api, 'createPost').mockResolvedValue({ post, status: 'published', expAwarded: 10 });
-  await mount(ComposeView, '/compose', { levels: false });
+  await mount(ComposeView, '/compose?postKind=article', { levels: false });
   fill('#compose-title', 'hello');
   fill('#compose-body', 'body');
   const toggle = Array.from(document.querySelectorAll('label')).find(el => el.textContent?.includes('添加投票'))!;
@@ -606,7 +612,7 @@ it('appends the next search page using the server offset', async () => {
 
 
 it('does not claim that a private draft is saved or discard it on cancelled navigation', async () => {
-  const router = await mount(ComposeView, '/compose');
+  const router = await mount(ComposeView, '/compose?postKind=article');
   const title = document.querySelector<HTMLInputElement>('#compose-title')!;
   title.value = 'unfinished';
   title.dispatchEvent(new Event('input'));
@@ -630,7 +636,7 @@ it('does not claim that a private draft is saved or discard it on cancelled navi
 });
 
 it('waits for an identity before accepting edits and reports failed storage writes', async () => {
-  await mount(ComposeView, '/compose');
+  await mount(ComposeView, '/compose?postKind=article');
   const auth = useAuthStore();
   auth.applySessionUser(null);
   await flush();
