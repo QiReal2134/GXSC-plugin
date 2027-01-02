@@ -4,7 +4,7 @@ GXSC-plugin 是可选的本地源码扩展，提供小工具、公共聊天室�
 
 ## 安装
 
-将本仓库 v1.6.0 与 [Cardien v2.28.0](https://github.com/QiReal2134/Cardien/releases/tag/v2.28.0) 并排检出。CI 通过 CARDIEN_CORE_REF 指定对应的核心提交，默认跟随 main。请在 Cardien 目录运行以下命令。
+将本仓库 v1.6.1 与 [Cardien v2.28.1](https://github.com/QiReal2134/Cardien/releases/tag/v2.28.1) 并排检出。CI 通过 CARDIEN_CORE_REF 指定对应的核心提交，默认跟随 main。请在 Cardien 目录运行以下命令。
 
 ```bash
 npm run gxsc:install -- ../GXSC-plugin
@@ -54,6 +54,8 @@ npm run check
 ## 圣诞树留言箱（1.3.0）
 
 需要配套的 Cardien 核心（含 0020_christmas、0021_tree_guests 迁移和图片打包规则）。部署前在目标数据库执行 npm run db:migrate-runtime，重新构建前端、重启服务，在 GXSC 扩展中开启「小工具」。入口 /toys/christmas。
+
+小工具页仅在每年北京时间 12 月 24 日至 26 日显示入口。板块侧栏从 Cardien v2.28.1 起同步隐藏入口，v2.28.0 仍全年显示。手动切换节日皮肤不影响入口。节后仍可通过原链接访问。
 
 每个账号每年可创建一棵树。分享链接仅限站内登录用户查看和留言。每位好友每棵树限一条，解锁前可撤回。每年北京时间 12 月 24 日 20:00 起仅树主能通过接口读取正文；数据库存储明文。次年归档，往年树不可新增留言。
 

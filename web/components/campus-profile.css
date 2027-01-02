@@ -87,7 +87,8 @@
   text-overflow: ellipsis;
 }
 .pass-head { gap: .6rem; }
-.pass-head svg, .pass-member button { flex: none; }
+.pass-head > img, .pass-member button { flex: none; }
+.pass-head > img { border-radius: 8px; }
 .pass-head strong, .pass-member strong, .pass-face small, .pass-member div span { display: block; }
 .pass-face small, .barcode {
   font-size: .625rem;

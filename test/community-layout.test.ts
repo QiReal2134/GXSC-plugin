@@ -5,7 +5,10 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { createApp, h, type App } from 'vue';
 import { createMemoryHistory, createRouter } from 'vue-router';
 import CommunityLayout from '@web/components/CommunityLayout.vue';
+import { extensionRoutes } from '@web/installed';
+import { version as coreVersion } from '../../package.json';
 import PlayLinks from '../web/components/PlayLinks.vue';
+import { startSkins } from '../web/festivals/skin';
 
 const siteConfig = vi.hoisted(() => ({
   value: { posterEnabled: false } as { posterEnabled: boolean; plugins?: Record<string, boolean> },
@@ -102,11 +105,26 @@ it('keeps tools shortcuts and sidebar behavior consistent across nested routes',
   expect(document.querySelector('aside')?.textContent).toContain('打卡');
 });
 
-it('avoids a second directory and keeps direct access to each toy on desktop', async () => {
-  await mount('/boards');
-  expect(document.querySelector('nav[aria-label="板块"]')).toBeNull();
-  expect(Array.from(document.querySelectorAll('aside a'), a => a.getAttribute('href')))
-    .toEqual(['/toys', ...(GAME_INSTALLED ? ['/game'] : []), '/toys/transfer', '/toys/quiz', '/toys/ama', '/toys/christmas']);
+it('updates Christmas visibility at Beijing midnight and preserves regular desktop tools', async () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(new Date('2026-12-26T23:59:59.500+08:00'));
+  const stop = startSkins();
+  try {
+    await mount('/boards');
+    expect(document.querySelector('nav[aria-label="板块"]')).toBeNull();
+    const links = () => Array.from(document.querySelectorAll('aside a'), a => a.getAttribute('href'));
+    const regular = ['/toys', ...(GAME_INSTALLED ? ['/game'] : []), '/toys/transfer', '/toys/quiz', '/toys/ama'];
+    const christmas = extensionRoutes.find(route => route.name === 'toys-christmas')!;
+    expect(christmas.meta?.showInTools).toBe(true);
+    expect(links()).toEqual([...regular, '/toys/christmas']);
+    await vi.advanceTimersByTimeAsync(550);
+    expect(christmas.meta?.showInTools).toBe(false);
+    // During a plugin-first upgrade, the 2.28.0 sidebar still lists every registered toy.
+    expect(links()).toEqual(coreVersion === '2.28.0' ? [...regular, '/toys/christmas'] : regular);
+  } finally {
+    stop();
+    vi.useRealTimers();
+  }
 });
 
 it('retains check-in and the installed mobile links without mounting the desktop tools', async () => {

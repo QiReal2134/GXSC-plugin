@@ -112,12 +112,7 @@ function editAccount() {
     <figure class="campus-pass">
       <div class="pass-face">
         <div class="pass-head">
-          <svg aria-hidden="true" width="32" height="32" viewBox="0 0 36 36">
-            <circle cx="18" cy="18" r="17" fill="#fff8e5" />
-            <circle cx="18" cy="18" r="15" fill="none" stroke="#a23438" stroke-dasharray="1 1" />
-            <circle cx="18" cy="18" r="12.5" fill="#9e3534" />
-            <path d="M10 15.5 18 12l8 3.5-8 4z M13 19v3l5 2 5-2v-3l-5 2z M25 16h1v5h-1z" fill="#fff8e5" />
-          </svg>
+          <img src="/logo.svg" alt="" width="32" height="32" />
           <div>
             <strong>{{ site.config.siteName }}</strong>
             <small>{{ site.config.siteIntro || '校园一卡通' }}</small>

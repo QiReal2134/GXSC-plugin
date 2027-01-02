@@ -6,6 +6,7 @@ import { isPluginEnabled } from '@shared/plugins';
 import { useAuthStore } from '@web/stores/auth';
 import { useSiteStore } from '@web/stores/site';
 import IconSvg from '@web/components/IconSvg.vue';
+import { isChristmas } from '../../festivals/skin';
 
 const router = useRouter();
 const auth = useAuthStore();
@@ -101,7 +102,7 @@ onUnmounted(() => {
   <div class="stream-surface ds-mobile-flat">
     <header class="stream-heading">
       <h1>小工具</h1>
-      <RouterLink to="/toys/christmas" class="toy-link" title="我的圣诞树">
+      <RouterLink v-if="isChristmas" to="/toys/christmas" class="toy-link" title="我的圣诞树">
         <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none"
           stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
           <path d="m12 3-6 7h3l-5 8h16l-5-8h3zM12 18v3" />

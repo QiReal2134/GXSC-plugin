@@ -13,6 +13,7 @@ import CompatibilityQuizView from '../web/views/toys/CompatibilityQuizView.vue';
 import QuickTransferView from '../web/views/toys/QuickTransferView.vue';
 import TitlesView from '../web/views/admin/TitlesView.vue';
 import TreeView from '../web/christmas/TreeView.vue';
+import { selectSkin, startSkins } from '../web/festivals/skin';
 
 let app: App | undefined;
 
@@ -116,6 +117,29 @@ it('PLG-FE-2: clears private AMA pending questions and owner controls immediatel
   resolveGuestReload({ challenge: baseChallenge, isOwner: false, answeredQuestions: [], pendingQuestions: [] });
   await flush();
   expect(document.body.textContent).not.toContain('仅房主可见的私密问题');
+});
+
+it('shows the Christmas mailbox in ToysView only on December 24–26 in Beijing regardless of skin', async () => {
+  vi.spyOn(api, 'listQuizzes').mockResolvedValue({ quizzes: [], leaderboard: [] });
+  vi.spyOn(api, 'listChallenges').mockResolvedValue({ items: [] });
+  vi.useFakeTimers();
+  vi.setSystemTime(new Date('2026-12-23T23:59:59.500+08:00'));
+  const stop = startSkins();
+  try {
+    selectSkin('off');
+    await mountRoute(ToysView, '/toys');
+    const mailbox = () => document.querySelector('a[href="/toys/christmas"]');
+    expect(mailbox()).toBeNull();
+    await vi.advanceTimersByTimeAsync(550);
+    expect(mailbox()?.textContent).toContain('圣诞树留言箱');
+    selectSkin('winter');
+    await vi.advanceTimersByTimeAsync(3 * 86_400_000);
+    expect(mailbox()).toBeNull();
+  } finally {
+    stop();
+    vi.useRealTimers();
+    localStorage.clear();
+  }
 });
 
 it('PLG-FE-2: clears private quiz invite links and owner controls on account switch in ToysView and CompatibilityQuizView', async () => {

@@ -4,6 +4,7 @@ import { festivalDay, festivals, parseChoice, type SkinChoice } from './calendar
 const key = 'gxsc.festival.v1';
 export const choice = ref<SkinChoice>('auto');
 const today = ref(festivalDay(Date.now()));
+export const isChristmas = computed(() => today.value.active === 'winter');
 export const activeSkin = computed(() => choice.value === 'off' ? null :
   choice.value === 'auto' ? today.value.active : choice.value);
 export const skinEdition = computed(() => activeSkin.value

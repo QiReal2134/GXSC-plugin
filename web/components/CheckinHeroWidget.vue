@@ -82,7 +82,13 @@ const luckTierLabel = computed(() => {
   }
   return '';
 });
-const todayQuote = computed(() => status.value?.todayRecord?.dailyQuote ?? auth.user?.dailyQuote ?? '');
+const todayQuote = computed(() => {
+  const quote = (status.value?.todayRecord?.dailyQuote ?? auth.user?.dailyQuote ?? '').trim();
+  const split = quote.lastIndexOf(' —— ');
+  return split > 0
+    ? { text: quote.slice(0, split).trimEnd(), source: quote.slice(split + 1) }
+    : { text: quote, source: '' };
+});
 
 let statusSeq = 0;
 async function loadStatus(force = false) {
@@ -227,17 +233,17 @@ onUnmounted(() => {
 
 <template>
   <section v-if="checkinEnabled" aria-label="每日打卡" class="border-y border-[var(--ds-color-border)] py-2 lg:px-1">
-    <div class="flex items-center justify-between gap-2 min-h-11 text-sm">
+    <div class="flex items-center justify-between gap-2 min-h-11 text-sm tabular-nums">
       <div class="min-w-0">
-        <div class="flex items-center gap-2 font-medium tabular-nums text-[var(--ds-color-text-2)]">
-          <IconSvg name="calendar" :size="16" /> {{ shanghaiDate }}
+        <div class="flex items-center gap-2 font-semibold">
+          <IconSvg name="calendar" :size="16" class="text-[var(--ds-color-brand-text)]" /> {{ shanghaiDate }}
         </div>
-        <p v-if="auth.isLoggedIn && streakCount" class="mt-0.5 text-[0.8125rem] text-[var(--ds-color-muted)]">
+        <p v-if="auth.isLoggedIn && streakCount" class="mt-0.5 pl-6 text-[length:var(--ds-text-xs)] text-[var(--ds-color-muted)]">
           连续打卡 {{ streakCount }} 天
         </p>
       </div>
       <div aria-live="polite" class="shrink-0">
-        <span v-if="auth.isLoggedIn && checkedInToday" class="inline-flex items-center gap-1 text-[var(--ds-color-muted)]">
+        <span v-if="auth.isLoggedIn && checkedInToday" class="flex items-center gap-1 font-medium text-[var(--ds-color-success)]">
           <IconSvg name="check" :size="16" /> 已打卡
         </span>
         <button
@@ -251,9 +257,37 @@ onUnmounted(() => {
         </button>
       </div>
     </div>
-    <p v-if="auth.isLoggedIn && checkedInToday && (luckTierLabel || todayQuote)" class="mt-1 text-[0.8125rem] text-[var(--ds-color-text-3)] [overflow-wrap:anywhere]">
-      <span v-if="luckTierLabel" class="mr-1 font-medium text-[var(--ds-color-accent-text)]">{{ luckTierLabel }}</span>
-      {{ todayQuote }}
+    <p v-if="auth.isLoggedIn && checkedInToday && (luckTierLabel || todayQuote.text)" class="daily-quote">
+      <span v-if="luckTierLabel" class="fortune">{{ luckTierLabel }}</span>
+      {{ todayQuote.text }}
+      <cite v-if="todayQuote.source">{{ todayQuote.source }}</cite>
     </p>
   </section>
 </template>
+
+<style scoped>
+.daily-quote {
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--ds-color-border);
+  font-size: var(--ds-text-xs);
+  color: var(--ds-color-text-2);
+  overflow-wrap: anywhere;
+  text-wrap: pretty;
+}
+.fortune {
+  display: inline-block;
+  margin-inline-end: 4px;
+  padding-inline: 5px;
+  background: var(--ds-color-accent-soft);
+  color: var(--ds-color-post-pin);
+  font-weight: var(--td-font-weight-semibold);
+  border-radius: var(--ds-radius-sm);
+}
+.daily-quote cite {
+  display: block;
+  color: var(--ds-color-muted);
+  text-align: end;
+  font-style: normal;
+}
+</style>

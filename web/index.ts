@@ -1,7 +1,7 @@
 import './components/invite-frames.css';
 import './festivals/skins.css';
 import './community.css';
-import { startSkins } from './festivals/skin';
+import { isChristmas, startSkins } from './festivals/skin';
 import { defineAsyncComponent } from 'vue';
 import type { RouteRecordRaw } from 'vue-router';
 export { getVisiblePlayLinks } from './play-links';
@@ -54,7 +54,10 @@ export const extensionRoutes: RouteRecordRaw[] = [
     path: '/toys/christmas/:code?',
     name: 'toys-christmas',
     component: () => import('./christmas/TreeView.vue'),
-    meta: { layout: 'app', plugin: 'toys', title: '圣诞树留言箱' },
+    meta: {
+      layout: 'app', plugin: 'toys', title: '圣诞树留言箱',
+      get showInTools() { return isChristmas.value; },
+    },
   },
   {
     path: '/toys/ama/:code?',

@@ -5,6 +5,7 @@ import { createApp, h, nextTick, type App } from 'vue';
 import * as client from '@web/api/client';
 import { useAuthStore } from '@web/stores/auth';
 import { useSiteStore } from '@web/stores/site';
+import siteLogo from '/logo.svg';
 import CustomTitleBadges from '../web/components/CustomTitleBadges.vue';
 
 const user: client.SessionUser = {
@@ -46,6 +47,7 @@ it('mounts the campus card in the personal summary, reflects session data and ed
   const updated = { ...card, motto: '求知' };
   const api = vi.spyOn(client, 'apiRequest').mockResolvedValueOnce(structuredClone(payload)).mockResolvedValueOnce({ card: updated });
   await mount();
+  expect(document.querySelector('.pass-head > img')?.getAttribute('src')).toBe(siteLogo);
   expect(document.querySelector('.pass-member [data-gxsc-frame=tide]')).not.toBeNull();
   expect(document.querySelector('.pass-foot')?.textContent).toContain('话题领航者');
   expect(document.querySelector('.meta')?.textContent).toContain('2026/11/01');

@@ -701,6 +701,20 @@ it('returns to the mobile inbox when the room parameter disappears', async () =>
   expect(document.body.textContent).toContain('新私信');
 });
 
+it.each([
+  ['射人先射马，擒贼先擒王。 —— 前出塞·其六', '射人先射马，擒贼先擒王。', '—— 前出塞·其六'],
+  ['山高水长', '山高水长', undefined],
+])('keeps the full check-in quote and separates its source when present: %s', async (dailyQuote, text, source) => {
+  vi.spyOn(api, 'getCheckinStatus').mockResolvedValue({
+    checkedInToday: true, streak: 8, totalCheckins: 8,
+    todayRecord: { checkinDate: getShanghaiDateKey(), luckTier: '平', dailyQuote },
+  });
+  await mount(Checkin, '/', { checkin: true });
+  const widget = document.querySelector('[aria-label="每日打卡"]')!;
+  expect(widget.textContent).toContain(text);
+  expect(widget.querySelector('cite')?.textContent).toBe(source);
+});
+
 it('rolls yesterday’s check-in over at Shanghai midnight even when refresh fails', async () => {
   const status = vi.spyOn(api, 'getCheckinStatus')
     .mockResolvedValueOnce({ checkedInToday: true, streak: 3, totalCheckins: 3 })
